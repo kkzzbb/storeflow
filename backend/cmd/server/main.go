@@ -44,7 +44,7 @@ func main() {
 		defer cancel()
 
 		w.Header().Set("Content-Type", "application/json")
-		if err := pool.Ping(pingCtx); err != nil {
+		if err := pool.PingContext(pingCtx); err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"status":"unavailable"}` + "\n"))
 			return
