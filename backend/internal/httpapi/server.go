@@ -42,6 +42,10 @@ func NewHandler(svc *app.Service, db *sql.DB, tokens map[string]string) http.Han
 	mux.HandleFunc("POST /orders", s.requireRole(s.handleCreateOrder, "customer"))
 	mux.HandleFunc("GET /orders/{id}", s.requireRole(s.handleGetOrder, "customer", "picker", "manager"))
 
+	mux.HandleFunc("POST /orders/{id}/start-picking", s.requireRole(s.handleStartPicking, "picker", "manager"))
+	mux.HandleFunc("POST /orders/{id}/items/{itemId}/pick", s.requireRole(s.handlePickItem, "picker", "manager"))
+	mux.HandleFunc("POST /orders/{id}/complete-picking", s.requireRole(s.handleCompletePicking, "picker", "manager"))
+
 	return mux
 }
 
@@ -97,6 +101,64 @@ func (s *Server) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetOrder(w http.ResponseWriter, r *http.Request) {
 	orderID := r.PathValue("id")
 	order, err := s.svc.GetOrder(r.Context(), orderID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
+func (s *Server) handleStartPicking(w http.ResponseWriter, r *http.Request) {
+	actionID := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if actionID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Idempotency-Key header is required",
+		})
+		return
+	}
+
+	orderID := r.PathValue("id")
+	role := roleFromContext(r.Context())
+	order, err := s.svc.StartPicking(r.Context(), actionID, role, orderID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
+func (s *Server) handlePickItem(w http.ResponseWriter, r *http.Request) {
+	actionID := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if actionID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Idempotency-Key header is required",
+		})
+		return
+	}
+
+	orderID := r.PathValue("id")
+	itemID := r.PathValue("itemId")
+	role := roleFromContext(r.Context())
+	order, err := s.svc.PickItem(r.Context(), actionID, role, orderID, itemID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
+func (s *Server) handleCompletePicking(w http.ResponseWriter, r *http.Request) {
+	actionID := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if actionID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Idempotency-Key header is required",
+		})
+		return
+	}
+
+	orderID := r.PathValue("id")
+	role := roleFromContext(r.Context())
+	order, err := s.svc.CompletePicking(r.Context(), actionID, role, orderID)
 	if err != nil {
 		writeError(w, err)
 		return
