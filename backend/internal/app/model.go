@@ -57,14 +57,15 @@ var (
 
 // Product represents an item in the store's catalog and its current stock.
 type Product struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Zone     string `json:"zone"` // DRY, PRODUCE, CHILLED, or FROZEN
-	Aisle    int    `json:"aisle"`
-	Price    int64  `json:"price_cents"`
-	Total    int    `json:"total"`
-	Reserved int    `json:"reserved"`
-	Blocked  bool   `json:"blocked"` // True if the product is blocked for sale due to stock issues or other reasons.
+	ID       	string `json:"id"`
+	Name     	string `json:"name"`
+	Zone     	string `json:"zone"` // DRY, PRODUCE, CHILLED, or FROZEN
+	Aisle    	int    `json:"aisle"`
+	Price    	int64  `json:"price_cents"`
+	Total    	int    `json:"total"`
+	Reserved 	int    `json:"reserved"`
+	Available int		 `json:"available"`
+	Blocked  	bool   `json:"blocked"` // True if the product is blocked for sale due to stock issues or other reasons.
 }
 
 // OrderLineInput represents an item requested by the customer when creating an order.

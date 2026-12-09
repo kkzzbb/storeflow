@@ -8,7 +8,9 @@ import (
 	"os"
 	"time"
 
+	"storeflow/backend/internal/app"
 	"storeflow/backend/internal/db"
+	"storeflow/backend/internal/httpapi"
 )
 
 func main() {
@@ -31,36 +33,22 @@ func main() {
 		log.Fatalf("database migration failed: %v", err)
 	}
 
-	mux := http.NewServeMux()
-
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok"}` + "\n"))
-	})
-
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		pingCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-
-		w.Header().Set("Content-Type", "application/json")
-		if err := pool.PingContext(pingCtx); err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"status":"unavailable"}` + "\n"))
-			return
-		}
-
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ready"}` + "\n"))
-	})
-
-	srv := &http.Server{
-		Addr:    ":" + port,
-		Handler: mux,
-		ReadHeaderTimeout:  5 * time.Second,
+	tokens := map[string]string{
+		envOr("CUSTOMER_TOKEN", "dev-customer-token"): "customer",
+		envOr("PICKER_TOKEN", "dev-picker-token"): "picker",
+		envOr("MANAGER_TOKEN", "dev-manager-token"): "manager",
 	}
 
-	log.Printf("server is listening on port %s", port)
+	svc := app.NewService(pool)
+	handler := httpapi.NewHandler(svc, pool, tokens)
+
+	srv := &http.Server{
+		Addr:								":" + port,
+		Handler:						handler,
+		ReadHeaderTimeout: 	5 * time.Second,
+	}
+	
+	log.Printf("server listening on: %s", port)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server error: %v", err)
 	}
