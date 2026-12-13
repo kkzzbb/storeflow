@@ -45,7 +45,7 @@ func NewHandler(svc *app.Service, db *sql.DB, tokens map[string]string) http.Han
 	mux.HandleFunc("POST /orders/{id}/start-picking", s.requireRole(s.handleStartPicking, "picker", "manager"))
 	mux.HandleFunc("POST /orders/{id}/items/{itemId}/pick", s.requireRole(s.handlePickItem, "picker", "manager"))
 	mux.HandleFunc("POST /orders/{id}/complete-picking", s.requireRole(s.handleCompletePicking, "picker", "manager"))
-
+	mux.HandleFunc("POST /orders/{id}/items/{itemId}/missing", s.requireRole(s.handleMarkItemMissing, "picker", "manager"))
 	return mux
 }
 
@@ -159,6 +159,34 @@ func (s *Server) handleCompletePicking(w http.ResponseWriter, r *http.Request) {
 	orderID := r.PathValue("id")
 	role := roleFromContext(r.Context())
 	order, err := s.svc.CompletePicking(r.Context(), actionID, role, orderID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
+func (s *Server) handleMarkItemMissing(w http.ResponseWriter, r *http.Request) {
+	actionID := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if actionID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Idempotency-Key header is required"})
+		return
+	}
+
+	var in app.MarkItemMissingInput
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+
+	order, err := s.svc.MarkItemMissing(
+		r.Context(),
+		actionID,
+		roleFromContext(r.Context()),
+		r.PathValue("id"),
+		r.PathValue("itemId"),
+		in,
+	)
 	if err != nil {
 		writeError(w, err)
 		return

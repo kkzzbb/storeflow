@@ -14,7 +14,7 @@ CREATE TABLE products (
 CREATE TABLE orders (
 	id					TEXT PRIMARY KEY,
 	status			TEXT NOT NULL DEFAULT 'CREATED'
-		CHECK (status IN ('CREATED', 'PICKING', 'AWAITING_SUBSTITUTION','READY', 'CANCELLED')),
+		CHECK (status IN ('CREATED', 'PICKING', 'READY', 'CANCELLED')),
 	total_cents	BIGINT NOT NULL CHECK (total_cents >= 0),
 	expires_at	TIMESTAMPTZ NOT NULL,
 	created_at	TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -28,20 +28,12 @@ CREATE TABLE order_items (
 	product_id					TEXT NOT NULL REFERENCEs products(id),
 	qty									INT NOT NULL CHECK (qty BETWEEN 1 AND 100),
 	price_cents					BIGINT NOT NULL CHECK (price_cents >= 0),
-	status			TEXT NOT NULL DEFAULT 'PENDING'
-		CHECK (status IN ('PENDING', 'PICKED', 'MISSING', 'PROPOSED')),
-	proposed_product_id TEXT REFERENCES products(id),
+	status							TEXT NOT NULL DEFAULT 'PENDING'
+		CHECK (status IN ('PENDING', 'PICKED', 'MISSING')),
 	version							INT NOT NULL DEFAULT 0 CHECK (version >= 0),
 	picked_at						TIMESTAMPTZ,
 
 	UNIQUE (order_id, original_product_id)
-);
-
-CREATE TABLE substitute_pairs (
-	original_product_id 	TEXT NOT NULL REFERENCES products(id),
-	substitute_product_id TEXT NOT NULL REFERENCES products(id),
-	PRIMARY KEY (original_product_id, substitute_product_id),
-	CHECK (original_product_id <> substitute_product_id)
 );
 
 CREATE TABLE actions (
@@ -73,6 +65,3 @@ INSERT INTO products (id, name, zone, aisle, price_cents, total) VALUES
 	('milk', 'Whole Milk', 'CHILLED', 3, 180, 30),
 	('oat', 'Oat Milk', 'CHILLED', 3, 220, 30),
 	('ice', 'Ice Cream', 'FROZEN', 4, 450, 30);
-
-INSERT INTO substitute_pairs (original_product_id, substitute_product_id) VALUES
-	('milk', 'oat');

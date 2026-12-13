@@ -118,3 +118,67 @@ func TestStartPickingConcurrentClaimRace(t *testing.T) {
 		t.Fatalf("got %d successes and %d conflicts, want 1 and 1", successes, conflicts)
 	}
 }
+
+func TestMarkItemMissingReleasesStockAndRecalculateTotal(t *testing.T) {
+	svc, pool := setupTestService(t)
+	ctx := context.Background()
+
+	order, err := svc.CreateOrder(ctx, "miss-ord-1", "customer", CreateOrderInput{
+		Lines: []OrderLineInput{
+			{ProductID: "milk", Qty: 2},
+			{ProductID: "apple", Qty: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateOrder: %v", err)
+	}
+	order, err = svc.StartPicking(ctx, "miss-start-1", "picker", order.ID)
+	if err != nil {
+		t.Fatalf("StartPicking: %v", err)
+	}
+
+	var milkItem, appleItem OrderItem
+	for _, it := range order.Items {
+		if it.ProductID == "milk" {
+			milkItem = it
+		} else if it.ProductID == "apple" {
+			appleItem = it
+		}
+	}
+
+	staleVer := 99
+	_, err = svc.MarkItemMissing(ctx, "miss-stale", "picker", order.ID, milkItem.ID, MarkItemMissingInput{Version: &staleVer})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale version err %v, want ErrConflict", err)
+	}
+
+	_, err = svc.MarkItemMissing(ctx, "miss-nil", "picker", order.ID, milkItem.ID, MarkItemMissingInput{})
+	if !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("nil version err = %v, want ErrBadRequest", err)
+	}
+
+	ver := milkItem.Version
+	order, err = svc.MarkItemMissing(ctx, "miss-ok", "picker", order.ID, milkItem.ID, MarkItemMissingInput{Version: &ver})
+	if err != nil {
+		t.Fatalf("MarkItemMissing: %v", err)
+	}
+	if order.Total != 300 {
+		t.Fatalf("order.Total = %d, want 300", order.Total)
+	}
+
+	_, milkReserved := getStock(t, pool, "milk")
+	if milkReserved != 0 {
+		t.Fatalf("milk reserved = %d, want 0", milkReserved)
+	}
+
+	if _, err := svc.PickItem(ctx, "miss-pick-apple", "picker", order.ID, appleItem.ID); err != nil {
+		t.Fatalf("PickItem(apple): %v", err)
+	}
+	order, err = svc.CompletePicking(ctx, "miss-comp", "picker", order.ID)
+	if err != nil {
+		t.Fatalf("CompletePicking: %v", err)
+	}
+	if order.Status != OrderReady {
+		t.Fatalf("final status = %s, want READY", order.Status)
+	}
+}

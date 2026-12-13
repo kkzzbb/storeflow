@@ -85,9 +85,8 @@ func TestRecalculateTotal(t *testing.T) {
 		{Qty: 2, Price: 180, Status: ItemPicked},
 		{Qty: 1, Price: 250, Status: ItemPending},
 		{Qty: 1, Price: 300, Status: ItemMissing},
-		{Qty: 1, Price: 400, Status: ItemProposed},
 	}
-	if got, want := RecalculateTotal(items), int64(2*180+250+400); got != want {
+	if got, want := RecalculateTotal(items), int64(2*180+250); got != want {
 		t.Fatalf("got %d, want %d", got, want)
 	}
 	if got := RecalculateTotal(nil); got != 0 {

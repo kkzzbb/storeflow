@@ -24,7 +24,6 @@ type OrderStatus string
 const (
 	OrderCreated              OrderStatus = "CREATED"
 	OrderPicking              OrderStatus = "PICKING"
-	OrderAwaitingSubstitution OrderStatus = "AWAITING_SUBSTITUTION"
 	OrderReady                OrderStatus = "READY"
 	OrderCancelled            OrderStatus = "CANCELLED"
 )
@@ -36,7 +35,6 @@ const (
 	ItemPending  ItemStatus = "PENDING"
 	ItemPicked   ItemStatus = "PICKED"
 	ItemMissing  ItemStatus = "MISSING"
-	ItemProposed ItemStatus = "PROPOSED"
 )
 
 // Limits for incoming data to prevent excessively large requests and calculations.
@@ -86,8 +84,7 @@ type OrderItem struct {
 	Qty               int        `json:"qty"`
 	Price             int64      `json:"price_cents"` // Price at the time the stock was reserved.
 	Status            ItemStatus `json:"status"`
-	ProposedProductID string     `json:"proposed_product_id"` // Substitute product offered by the picker, set only while Status is PROPOSED.
-	Version           int        `json:"version"`             // Incremented whenever the item is updated.
+	Version           int        `json:"version"`     // Incremented whenever the item is updated.
 }
 
 // Order represents a customer order and its current items.
@@ -99,19 +96,6 @@ type Order struct {
 	CreatedAt time.Time   `json:"created_at"`
 	UpdatedAt time.Time   `json:"updated_at"`
 	Items     []OrderItem `json:"items"`
-}
-
-// CommandRequest contains the data sent to POST /api/v1/commands.
-type CommandRequest struct {
-	ActionID  string           `json:"action_id"`
-	Op        string           `json:"op"` // create, start, pick, missing, propose, approve, cancel, adjust.
-	OrderID   string           `json:"order_id"`
-	ItemID    string           `json:"item_id"`
-	ProductID string           `json:"product_id"`
-	Version   int              `json:"version"`
-	Quantity  *int             `json:"quantity"` // Pointer lets us distinguish an omitted value from zero in "adjust".
-	Reason    string           `json:"reason"`
-	Lines     []OrderLineInput `json:"lines"`
 }
 
 // NormalizeCart validates the cart, combines duplicate product lines, and sorts them by product ID.
@@ -177,7 +161,6 @@ func SortOrderItems(items []OrderItem) {
 }
 
 // RecalculateTotal calculates the order total, excluding missing items.
-// A PROPOSED line still counts at its original price until the customer approves the substitute.
 func RecalculateTotal(items []OrderItem) int64 {
 	var total int64
 	for _, item := range items {
