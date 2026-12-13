@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -259,7 +259,7 @@ func writeError(w http.ResponseWriter, err error) {
 	case errors.Is(err, app.ErrConflict):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 	default:
-		log.Printf("internal server error: %v", err)
+		slog.Error("internal server error", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
 	}
 }
@@ -268,6 +268,6 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(payload); err != nil {
-		log.Printf("encode json response: %v", err)
+		slog.Error("encode json response", "err", err)
 	}
 }

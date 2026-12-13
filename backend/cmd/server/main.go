@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"storeflow/backend/internal/app"
@@ -14,23 +17,34 @@ import (
 )
 
 func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(logger)
+
+	if err := run(logger); err != nil {
+		logger.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(logger *slog.Logger) error {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		log.Fatal("DATABASE_URL environment variable is required")
+		return errors.New("DATABASE_URL environment variable is required")
 	}
 	port := envOr("PORT", "8080")
 	migrationsDir := envOr("MIGRATIONS_DIR", "migrations")
 
-	ctx := context.Background()
+	startupCtx, cancelStartup := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelStartup()
 
-	pool, err := db.Open(ctx, dsn)
+	pool, err := db.Open(startupCtx, dsn)
 	if err != nil {
-		log.Fatalf("database connection failed: %v", err)
+		return fmt.Errorf("database connection failed: %v", err)
 	}
 	defer pool.Close()
 
-	if err := db.Migrate(ctx, pool, migrationsDir); err != nil {
-		log.Fatalf("database migration failed: %v", err)
+	if err := db.Migrate(startupCtx, pool, migrationsDir); err != nil {
+		return fmt.Errorf("database migration failed: %v", err)
 	}
 
 	tokens := map[string]string{
@@ -46,12 +60,39 @@ func main() {
 		Addr:								":" + port,
 		Handler:						handler,
 		ReadHeaderTimeout: 	5 * time.Second,
+		ReadTimeout: 				10 * time.Second,
+		WriteTimeout: 			10 * time.Second,
+		IdleTimeout:				60 * time.Second,
 	}
-	
-	log.Printf("server listening on: %s", port)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatalf("server error: %v", err)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	go func() {
+		logger.Info("server listening", "addr", srv.Addr)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	select {
+	case	err := <-errCh:
+		return fmt.Errorf("listen and serve: %w", err)
+	case <-ctx.Done():
+		stop()
+		logger.Info("shutdown signal received, draining in-flight requests")
 	}
+
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelShutdown()
+
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("graceful shutdown failed: %w", err)
+	}
+
+	logger.Info("server stopped cleanly")
+	return nil
 }
 
 func envOr(key, fallback string) string {

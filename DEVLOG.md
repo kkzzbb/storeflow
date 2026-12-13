@@ -37,6 +37,12 @@ I kept some parts of the system deliberately simple to focus on the core invento
 - **Optimistic item versioning (`order_items.version`):** When marking an item as `MISSING`, `MarkItemMissing` verifies the caller's expected `version` before updating. I used a pointer (`*int`) in the request struct so the API can distinguish a missing JSON field (`400 Bad Request`) from an explicit `0`. Once validated, the transaction releases the item's `reserved` stock, increments `version`, and recalculates `orders.total_cents`.
 - **Deliberate scope decision:** I initially planned a full multi-step product substitution workflow (`substitute_pairs`, `AWAITING_SUBSTITUTION`, `PROPOSED`), but removed the unused tables and statuses to keep the MVP schema and state machine cohesive with zero dead code. Full substitutions are tracked under Future Work in `README.md`.
 
+### 6. Operational Readiness (Graceful Shutdown and Structured Logging)
+
+- **Graceful shutdown:** `cmd/server/main.go` listens for `SIGINT` and `SIGTERM` using `signal.NotifyContext` and runs `http.Server.Shutdown` with a 10-second timeout so in-flight database transactions can complete before the connection pool closes.
+- **Explicit server timeouts:** Configured `ReadHeaderTimeout`, `ReadTimeout`, `WriteTimeout`, and `IdleTimeout` on `http.Server` to guard against slow-client resource exhaustion.
+- **Structured logging:** Switched from standard `log.Printf` to `log/slog` JSON output so startup, shutdown, and internal server errors are machine-parseable.
+
 ## Real Bugs I Found and Fixed
 
 ### 1. Integration Tests Interfering with Each Other

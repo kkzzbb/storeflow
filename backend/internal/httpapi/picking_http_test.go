@@ -56,7 +56,7 @@ func TestHTTPPickingFlowAndRoleGuards(t *testing.T) {
 	}
 }
 
-func TestHTTPMarkItemMIssingGuardsAndFlow(t *testing.T) {
+func TestHTTPMarkItemMissingGuardsAndFlow(t *testing.T) {
 	ts := setupTestServer(t)
 
 	resp := doReq(t, http.MethodPost, ts.URL+"/orders", "cust-tok", "hmiss-ord", `{"lines":[{"product_id":"milk","qty":2},{"product_id":"apple","qty":1}]}`)
