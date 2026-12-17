@@ -1,5 +1,7 @@
 # StoreFlow
 
+[![CI](https://github.com/kkzzbb/StoreFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/kkzzbb/StoreFlow/actions/workflows/ci.yml)
+
 StoreFlow is a Go and PostgreSQL backend service for dark-store grocery fulfillment, modeled on quick-commerce operations. It is built with Go's standard library (`net/http`, `database/sql`, `log/slog`) and explicit SQL via `pgx/v5/stdlib` to keep transaction boundaries, locking behavior, and HTTP error handling transparent.
 
 ## Architecture
