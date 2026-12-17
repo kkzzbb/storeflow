@@ -42,7 +42,6 @@ const (
 	MaxCartLines      = 50
 	MaxLineQty        = 100
 	MaxUnitPriceCents = 1_000_000 // € 10,000.00 EUR
-	ReservationTTL    = 10 * time.Minute
 )
 
 // Business errors that are converted to HTTP status codes in http.go.
@@ -76,7 +75,6 @@ type OrderLineInput struct {
 type OrderItem struct {
 	ID          string     `json:"id"`
 	OrderID     string     `json:"order_id"`
-	OriginalID  string     `json:"original_id"`
 	ProductID   string     `json:"product_id"`
 	ProductName string     `json:"product_name"`
 	Zone        string     `json:"zone"`

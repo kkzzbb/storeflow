@@ -24,7 +24,6 @@ CREATE TABLE orders (
 CREATE TABLE order_items (
 	id						TEXT PRIMARY KEY,
 	order_id				TEXT NOT NULL REFERENCES orders(id),
-	original_product_id		TEXT NOT NULL REFERENCES products(id),
 	product_id				TEXT NOT NULL REFERENCEs products(id),
 	qty						INT NOT NULL CHECK (qty BETWEEN 1 AND 100),
 	price_cents				BIGINT NOT NULL CHECK (price_cents >= 0),
@@ -33,7 +32,7 @@ CREATE TABLE order_items (
 	version					INT NOT NULL DEFAULT 0 CHECK (version >= 0),
 	picked_at				TIMESTAMPTZ,
 
-	UNIQUE (order_id, original_product_id)
+	UNIQUE (order_id, product_id)
 );
 
 CREATE TABLE actions (

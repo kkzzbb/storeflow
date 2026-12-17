@@ -257,7 +257,7 @@ func getOrderTx(ctx context.Context, tx *sql.Tx, orderID string) (Order, error) 
 
 	rows, err := tx.QueryContext(
 		ctx,
-		`SELECT oi.id, oi.order_id, oi.original_product_id, oi.product_id, p.name,
+		`SELECT oi.id, oi.order_id, oi.product_id, p.name,
 			p.zone, p.aisle, oi.qty, oi.price_cents, oi.status, oi.version
 		FROM order_items oi
 		JOIN products p ON p.id = oi.product_id
@@ -273,7 +273,7 @@ func getOrderTx(ctx context.Context, tx *sql.Tx, orderID string) (Order, error) 
 	for rows.Next() {
 		var it OrderItem
 		if err := rows.Scan(
-			&it.ID, &it.OrderID, &it.OriginalID, &it.ProductID, &it.ProductName,
+			&it.ID, &it.OrderID, &it.ProductID, &it.ProductName,
 			&it.Zone, &it.Aisle, &it.Qty, &it.Price, &it.Status, &it.Version, 
 		); err != nil {
 			return Order{}, fmt.Errorf("scan order item tx: %w", err)

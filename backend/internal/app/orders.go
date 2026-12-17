@@ -97,7 +97,6 @@ func (s *Service) CreateOrder(ctx context.Context, actionID, role string, in Cre
 			items = append(items, OrderItem{
 				ID:         itemID,
 				OrderID:    orderID,
-				OriginalID: p.ID,
 				ProductID:  p.ID,
 				Qty:        line.Qty,
 				Price:      p.PriceCents,
@@ -136,9 +135,9 @@ func (s *Service) CreateOrder(ctx context.Context, actionID, role string, in Cre
 		for _, item := range items {
 			if _, err := tx.ExecContext(
 				ctx,
-				`INSERT INTO order_items (id, order_id, original_product_id, product_id, qty, price_cents, status, version)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, 0)`,
-				item.ID, item.OrderID, item.OriginalID, item.ProductID, item.Qty, item.Price, item.Status,
+				`INSERT INTO order_items (id, order_id, product_id, qty, price_cents, status, version)
+				VALUES ($1, $2, $3, $4, $5, $6, 0)`,
+				item.ID, item.OrderID, item.ProductID, item.Qty, item.Price, item.Status,
 			); err != nil {
 				return Order{}, fmt.Errorf("insert order item %s: %w", item.ID, err)
 			}
