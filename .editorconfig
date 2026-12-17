@@ -1,0 +1,11 @@
+root = true
+
+[*.go]
+indent_style = tab
+indent_size = 4
+tab_width = 2root = true
+
+[*.sql]
+indent_style = tab
+indent_size = 4
+tab_width = 4
