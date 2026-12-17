@@ -14,14 +14,14 @@ type CreateOrderInput struct {
 }
 
 type lockedProduct struct {
-	ID					string
-	Name				string
-	Zone				string
-	Aisle				int
-	PriceCents	int64
-	Total				int
-	Reserved		int
-	Blocked			bool
+	ID         string
+	Name       string
+	Zone       string
+	Aisle      int
+	PriceCents int64
+	Total      int
+	Reserved   int
+	Blocked    bool
 }
 
 // CreateOrder atomically validates stock, reserves inventory, and creates an order.
@@ -95,15 +95,15 @@ func (s *Service) CreateOrder(ctx context.Context, actionID, role string, in Cre
 			}
 
 			items = append(items, OrderItem{
-				ID: 								itemID,
-				OrderID: 						orderID,
-				OriginalID: 	p.ID,
-				ProductID: 					p.ID,
-				Qty: 								line.Qty,
-				Price: 							p.PriceCents,
-				Status: 						ItemPending,
-				Zone:								p.Zone,
-				Aisle: 							p.Aisle,
+				ID:         itemID,
+				OrderID:    orderID,
+				OriginalID: p.ID,
+				ProductID:  p.ID,
+				Qty:        line.Qty,
+				Price:      p.PriceCents,
+				Status:     ItemPending,
+				Zone:       p.Zone,
+				Aisle:      p.Aisle,
 			})
 		}
 
@@ -147,13 +147,13 @@ func (s *Service) CreateOrder(ctx context.Context, actionID, role string, in Cre
 		SortOrderItems(items)
 
 		return Order{
-			ID:        			orderID,
-			Status:    			OrderCreated,
+			ID:        orderID,
+			Status:    OrderCreated,
 			Total:     totalCents,
-			ExpiresAt: 			expiresAt,
-			CreatedAt: 			now,
-			UpdatedAt: 			now,
-			Items:     			items,
+			ExpiresAt: expiresAt,
+			CreatedAt: now,
+			UpdatedAt: now,
+			Items:     items,
 		}, nil
 	})
 }
