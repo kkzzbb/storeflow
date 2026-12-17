@@ -1,10 +1,10 @@
 CREATE TABLE products (
-	id					TEXT PRIMARY KEY,
-	name				TEXT NOT NULL,
-	zone				TEXT NOT NULL CHECK (zone IN ('DRY', 'PRODUCE', 'CHILLED', 'FROZEN')),
-	aisle				INT NOT NULL CHECK (aisle > 0),
-	price_cents BIGINT NOT NULL CHECK (price_cents BETWEEN 0 AND 1000000),
-	total				INT NOT NULL CHECK (total BETWEEN 0 AND 1000000),
+	id				TEXT PRIMARY KEY,
+	name			TEXT NOT NULL,
+	zone			TEXT NOT NULL CHECK (zone IN ('DRY', 'PRODUCE', 'CHILLED', 'FROZEN')),
+	aisle			INT NOT NULL CHECK (aisle > 0),
+	price_cents		BIGINT NOT NULL CHECK (price_cents BETWEEN 0 AND 1000000),
+	total			INT NOT NULL CHECK (total BETWEEN 0 AND 1000000),
 	reserved		INT NOT NULL DEFAULT 0 CHECK (reserved >= 0),
 	blocked			BOOLEAN NOT NULL DEFAULT false,
 	
@@ -12,46 +12,46 @@ CREATE TABLE products (
 );
 
 CREATE TABLE orders (
-	id					TEXT PRIMARY KEY,
+	id				TEXT PRIMARY KEY,
 	status			TEXT NOT NULL DEFAULT 'CREATED'
 		CHECK (status IN ('CREATED', 'PICKING', 'READY', 'CANCELLED')),
-	total_cents	BIGINT NOT NULL CHECK (total_cents >= 0),
-	expires_at	TIMESTAMPTZ NOT NULL,
-	created_at	TIMESTAMPTZ NOT NULL DEFAULT now(),
-	updated_at 	TIMESTAMPTZ NOT NULL DEFAULT now()
+	total_cents		BIGINT NOT NULL CHECK (total_cents >= 0),
+	expires_at		TIMESTAMPTZ NOT NULL,
+	created_at		TIMESTAMPTZ NOT NULL DEFAULT now(),
+	updated_at 		TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE order_items (
-	id									TEXT PRIMARY KEY,
-	order_id						TEXT NOT NULL REFERENCES orders(id),
-	original_product_id	TEXT NOT NULL REFERENCES products(id),
-	product_id					TEXT NOT NULL REFERENCEs products(id),
-	qty									INT NOT NULL CHECK (qty BETWEEN 1 AND 100),
-	price_cents					BIGINT NOT NULL CHECK (price_cents >= 0),
-	status							TEXT NOT NULL DEFAULT 'PENDING'
+	id						TEXT PRIMARY KEY,
+	order_id				TEXT NOT NULL REFERENCES orders(id),
+	original_product_id		TEXT NOT NULL REFERENCES products(id),
+	product_id				TEXT NOT NULL REFERENCEs products(id),
+	qty						INT NOT NULL CHECK (qty BETWEEN 1 AND 100),
+	price_cents				BIGINT NOT NULL CHECK (price_cents >= 0),
+	status					TEXT NOT NULL DEFAULT 'PENDING'
 		CHECK (status IN ('PENDING', 'PICKED', 'MISSING')),
-	version							INT NOT NULL DEFAULT 0 CHECK (version >= 0),
-	picked_at						TIMESTAMPTZ,
+	version					INT NOT NULL DEFAULT 0 CHECK (version >= 0),
+	picked_at				TIMESTAMPTZ,
 
 	UNIQUE (order_id, original_product_id)
 );
 
 CREATE TABLE actions (
-	id										TEXT PRIMARY KEY,
-	role									TEXT NOT NULL,
-	fingerprint						TEXT NOT NULL,
-	request								JSONB NOT NULL,
-	result								JSONB NOT NULL,
-	created_at						TIMESTAMPTZ NOT NULL DEFAULT now()
+	id						TEXT PRIMARY KEY,
+	role					TEXT NOT NULL,
+	fingerprint				TEXT NOT NULL,
+	request					JSONB NOT NULL,
+	result					JSONB NOT NULL,
+	created_at				TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE stock_events (
-	id										BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-	product_id						TEXT NOT NULL REFERENCES products(id),
-	delta									INT NOT NULL,
-	reason								TEXT NOT NULL,
-	action_id							TEXT NOT NULL,
-	created_at						TIMESTAMPTZ NOT NULL DEFAULT now()
+	id						BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	product_id				TEXT NOT NULL REFERENCES products(id),
+	delta					INT NOT NULL,
+	reason					TEXT NOT NULL,
+	action_id				TEXT NOT NULL,
+	created_at				TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE INDEX idx_order_items_order_id ON order_items(order_id);

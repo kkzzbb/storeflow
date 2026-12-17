@@ -13,28 +13,28 @@ import (
 type Role string
 
 const (
-	RoleCustomer Role = "CUSTOMER"
-	RolePicker   Role = "PICKER"
-	RoleAdmin    Role = "ADMIN"
+	RoleCustomer		Role = "CUSTOMER"
+	RolePicker			Role = "PICKER"
+	RoleAdmin			Role = "ADMIN"
 )
 
 // OrderStatus represents the possible states of an order.
 type OrderStatus string
 
 const (
-	OrderCreated              OrderStatus = "CREATED"
-	OrderPicking              OrderStatus = "PICKING"
-	OrderReady                OrderStatus = "READY"
-	OrderCancelled            OrderStatus = "CANCELLED"
+	OrderCreated	OrderStatus = "CREATED"
+	OrderPicking	OrderStatus = "PICKING"
+	OrderReady		OrderStatus = "READY"
+	OrderCancelled	OrderStatus = "CANCELLED"
 )
 
 // ItemStatus represents the possible states of an order item.
 type ItemStatus string
 
 const (
-	ItemPending  ItemStatus = "PENDING"
-	ItemPicked   ItemStatus = "PICKED"
-	ItemMissing  ItemStatus = "MISSING"
+	ItemPending		ItemStatus = "PENDING"
+	ItemPicked		ItemStatus = "PICKED"
+	ItemMissing		ItemStatus = "MISSING"
 )
 
 // Limits for incoming data to prevent excessively large requests and calculations.
@@ -55,47 +55,47 @@ var (
 
 // Product represents an item in the store's catalog and its current stock.
 type Product struct {
-	ID       	string `json:"id"`
-	Name     	string `json:"name"`
-	Zone     	string `json:"zone"` // DRY, PRODUCE, CHILLED, or FROZEN
-	Aisle    	int    `json:"aisle"`
-	Price    	int64  `json:"price_cents"`
-	Total    	int    `json:"total"`
-	Reserved 	int    `json:"reserved"`
-	Available int		 `json:"available"`
-	Blocked  	bool   `json:"blocked"` // True if the product is blocked for sale due to stock issues or other reasons.
+	ID       	string		`json:"id"`
+	Name     	string		`json:"name"`
+	Zone     	string		`json:"zone"` // DRY, PRODUCE, CHILLED, or FROZEN
+	Aisle    	int			`json:"aisle"`
+	Price    	int64 		`json:"price_cents"`
+	Total    	int			`json:"total"`
+	Reserved 	int			`json:"reserved"`
+	Available 	int			`json:"available"`
+	Blocked  	bool		`json:"blocked"` // True if the product is blocked for sale due to stock issues or other reasons.
 }
 
 // OrderLineInput represents an item requested by the customer when creating an order.
 type OrderLineInput struct {
-	ProductID string `json:"product_id"`
-	Qty       int    `json:"qty"`
+	ProductID	string		`json:"product_id"`
+	Qty      	int			`json:"qty"`
 }
 
 // OrderItem represents an item in an order, with its own version for optimistic concurrency control.
 type OrderItem struct {
-	ID                string     `json:"id"`
-	OrderID           string     `json:"order_id"`
-	OriginalID        string     `json:"original_id"`
-	ProductID         string     `json:"product_id"`
-	ProductName       string     `json:"product_name"`
-	Zone              string     `json:"zone"`
-	Aisle             int        `json:"aisle"`
-	Qty               int        `json:"qty"`
-	Price             int64      `json:"price_cents"` // Price at the time the stock was reserved.
-	Status            ItemStatus `json:"status"`
-	Version           int        `json:"version"`     // Incremented whenever the item is updated.
+	ID			string     `json:"id"`
+	OrderID		string     `json:"order_id"`
+	OriginalID	string     `json:"original_id"`
+	ProductID	string     `json:"product_id"`
+	ProductName	string     `json:"product_name"`
+	Zone		string     `json:"zone"`
+	Aisle		int        `json:"aisle"`
+	Qty			int        `json:"qty"`
+	Price		int64      `json:"price_cents"` // Price at the time the stock was reserved.
+	Status		ItemStatus `json:"status"`
+	Version		int        `json:"version"`     // Incremented whenever the item is updated.
 }
 
 // Order represents a customer order and its current items.
 type Order struct {
-	ID        string      `json:"id"`
-	Status    OrderStatus `json:"status"`
-	Total     int64       `json:"total_cents"`
-	ExpiresAt time.Time   `json:"expires_at"`
-	CreatedAt time.Time   `json:"created_at"`
-	UpdatedAt time.Time   `json:"updated_at"`
-	Items     []OrderItem `json:"items"`
+	ID			string		`json:"id"`
+	Status		OrderStatus	`json:"status"`
+	Total		int64		`json:"total_cents"`
+	ExpiresAt	time.Time	`json:"expires_at"`
+	CreatedAt	time.Time	`json:"created_at"`
+	UpdatedAt	time.Time	`json:"updated_at"`
+	Items		[]OrderItem	`json:"items"`
 }
 
 // NormalizeCart validates the cart, combines duplicate product lines, and sorts them by product ID.
