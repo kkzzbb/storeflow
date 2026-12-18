@@ -118,20 +118,20 @@ func (s *Service) CreateOrder(ctx context.Context, actionID, role string, in Cre
 		}
 
 		// 4. Insert order items
-		now := time.Now().UTC()
-		expiresAt := now.Add(OrderExpiryWindow)
 		totalCents := RecalculateTotal(items)
 
-		if _, err := tx.ExecContext(
+		var expiresAt, createdAt, updatedAt time.Time
+		if err := tx.QueryRowContext(
 			ctx,
-			`INSERT INTO orders (id, status, total_cents, expires_at, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6)`,
-			orderID, OrderCreated, totalCents, expiresAt, now, now,
-		); err != nil {
-			return Order{}, fmt.Errorf("insert order: %w", err)
+			`INSERT INTO orders (id, status, total_cents, expires_at)
+			VALUES ($1, $2, $3, now() + make_interval(secs => $4))
+			RETURNING expires_at, created_at, updated_at`,
+			orderID, OrderCreated, totalCents, OrderExpiryWindow.Seconds(),
+		).Scan(&expiresAt, &createdAt, &updatedAt); err != nil {
+				return Order{}, fmt.Errorf("insert order: %w", err)
 		}
 
-		// 5. Insert each order_item row.
+				// 5. Insert each order_item row.
 		for _, item := range items {
 			if _, err := tx.ExecContext(
 				ctx,
@@ -150,8 +150,8 @@ func (s *Service) CreateOrder(ctx context.Context, actionID, role string, in Cre
 			Status:    OrderCreated,
 			Total:     totalCents,
 			ExpiresAt: expiresAt,
-			CreatedAt: now,
-			UpdatedAt: now,
+			CreatedAt: createdAt,
+			UpdatedAt: updatedAt,
 			Items:     items,
 		}, nil
 	})
