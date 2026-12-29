@@ -95,14 +95,15 @@ func (s *Service) CreateOrder(ctx context.Context, actionID string, actor Actor,
 			}
 
 			items = append(items, OrderItem{
-				ID:         itemID,
-				OrderID:    orderID,
-				ProductID:  p.ID,
-				Qty:        line.Qty,
-				Price:      p.PriceCents,
-				Status:     ItemPending,
-				Zone:       p.Zone,
-				Aisle:      p.Aisle,
+				ID:          itemID,
+				OrderID:     orderID,
+				ProductID:   p.ID,
+				ProductName: p.Name,
+				Qty:         line.Qty,
+				Price:       p.PriceCents,
+				Status:      ItemPending,
+				Zone:        p.Zone,
+				Aisle:       p.Aisle,
 			})
 		}
 
@@ -128,10 +129,10 @@ func (s *Service) CreateOrder(ctx context.Context, actionID string, actor Actor,
 			RETURNING expires_at, created_at, updated_at`,
 			orderID, actor.ID, OrderCreated, totalCents, OrderExpiryWindow.Seconds(),
 		).Scan(&expiresAt, &createdAt, &updatedAt); err != nil {
-				return Order{}, fmt.Errorf("insert order: %w", err)
+			return Order{}, fmt.Errorf("insert order: %w", err)
 		}
 
-				// 5. Insert each order_item row.
+		// 5. Insert each order_item row.
 		for _, item := range items {
 			if _, err := tx.ExecContext(
 				ctx,

@@ -71,6 +71,11 @@ func TestCreateOrderIdempotencyAndConflict(t *testing.T) {
 	if first.ID == "" || len(first.Items) != 2 {
 		t.Fatalf("unexpected order: %+v", first)
 	}
+	for _, item := range first.Items {
+		if item.ProductName == "" {
+			t.Fatalf("item %s has no product name", item.ProductID)
+		}
+	}
 
 	// Retry with same action ID and same payload returns exact same order.
 	second, err := svc.CreateOrder(ctx, "action1", testCustomer, req)
