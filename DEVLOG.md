@@ -40,6 +40,7 @@ I kept some parts of the system deliberately simple to focus on the core invento
 ### 6. Operational Readiness (Graceful Shutdown and Structured Logging)
 
 - **Graceful shutdown:** `cmd/server/main.go` listens for `SIGINT` and `SIGTERM` using `signal.NotifyContext` and runs `http.Server.Shutdown` with a 10-second timeout so in-flight database transactions can complete before the connection pool closes.
+- **Safe concurrent startup:** Migrations run in one transaction that first takes a PostgreSQL advisory lock. If several servers start together, one applies the migrations while the others wait and then find nothing left to do. Without the lock, two servers starting on an empty database tried to create the same tables and one of them failed.
 - **Explicit server timeouts:** Configured `ReadHeaderTimeout`, `ReadTimeout`, `WriteTimeout`, and `IdleTimeout` on `http.Server` to guard against slow-client resource exhaustion.
 - **Structured logging:** Switched from standard `log.Printf` to `log/slog` JSON output so startup, shutdown, and internal server errors are machine-parseable.
 

@@ -35,21 +35,54 @@ func Open(ctx context.Context, dsn string) (*sql.DB, error) {
 	return pool, nil
 }
 
+// migrationLockID identifies the advisory lock that lets only one server migrate at a time.
+const migrationLockID = 7_306_001
+
 // Migrate applies all unapplied .sql files in migrationsDir in lexical order.
+// Everything runs in one transaction, so a failed migration leaves the schema unchanged.
 func Migrate(ctx context.Context, pool *sql.DB, migrationsDir string) error {
+	files, err := migrationFiles(migrationsDir)
+	if err != nil {
+		return err
+	}
+
+	tx, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin migration tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	// Other servers wait here, then see the finished migrations and skip them.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, migrationLockID); err != nil {
+		return fmt.Errorf("lock migrations: %w", err)
+	}
+
 	const createTrackingTable = `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			version TEXT PRIMARY KEY,
 			applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
 		);`
 
-	if _, err := pool.ExecContext(ctx, createTrackingTable); err != nil {
+	if _, err := tx.ExecContext(ctx, createTrackingTable); err != nil {
 		return fmt.Errorf("create schema_migrations table: %w", err)
 	}
 
+	for _, name := range files {
+		if err := applyMigration(ctx, tx, migrationsDir, name); err != nil {
+			return err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit migrations: %w", err)
+	}
+	return nil
+}
+
+func migrationFiles(migrationsDir string) ([]string, error) {
 	entries, err := os.ReadDir(migrationsDir)
 	if err != nil {
-		return fmt.Errorf("read migrations dir %q: %w", migrationsDir, err)
+		return nil, fmt.Errorf("read migrations dir %q: %w", migrationsDir, err)
 	}
 
 	var files []string
@@ -59,25 +92,12 @@ func Migrate(ctx context.Context, pool *sql.DB, migrationsDir string) error {
 		}
 	}
 	slices.Sort(files)
-
-	for _, name := range files {
-		if err := applyMigration(ctx, pool, migrationsDir, name); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return files, nil
 }
 
-func applyMigration(ctx context.Context, pool *sql.DB, migrationsDir, name string) error {
-	tx, err := pool.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin tx for %s: %w", name, err)
-	}
-	defer tx.Rollback()
-
+func applyMigration(ctx context.Context, tx *sql.Tx, migrationsDir, name string) error {
 	var exists bool
-	err = tx.QueryRowContext(
+	err := tx.QueryRowContext(
 		ctx,
 		`SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`,
 		name,
@@ -106,10 +126,5 @@ func applyMigration(ctx context.Context, pool *sql.DB, migrationsDir, name strin
 	); err != nil {
 		return fmt.Errorf("record migration %s: %w", name, err)
 	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit migration %s: %w", name, err)
-	}
-
 	return nil
 }
