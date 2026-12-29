@@ -51,6 +51,15 @@ func Execute[T any](
 	}
 	defer tx.Rollback()
 
+	// Lock the key before checking it, so a concurrent retry waits here and then finds the saved result.
+	if _, err := tx.ExecContext(
+		ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+		actionID,
+	); err != nil {
+		return zero, fmt.Errorf("lock action %s: %w", actionID, err)
+	}
+
 	savedRes, found, err := checkAction(ctx, tx, actionID, fingerprint)
 	if err != nil {
 		return zero, err

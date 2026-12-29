@@ -7,6 +7,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"time"
 
 	"storeflow/backend/internal/db"
 )
@@ -144,6 +145,58 @@ func TestCreateOrderConcurrentNoOversell(t *testing.T) {
 
 	if sucesses != 1 || conflicts != 1 {
 		t.Fatalf("got %d successes and %d conflicts, expected 1 each", sucesses, conflicts)
+	}
+	if got := getReserved(t, pool, "milk"); got != 20 {
+		t.Fatalf("milk reserved = %d, want 20", got)
+	}
+}
+
+func TestCreateOrderConcurrentRetryReturnsSameOrder(t *testing.T) {
+	svc, pool := setupTestService(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Hold the milk row so both requests are in flight before either can finish.
+	blocker, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin blocker: %v", err)
+	}
+	defer blocker.Rollback()
+	if _, err := blocker.ExecContext(ctx, `SELECT 1 FROM products WHERE id = 'milk' FOR UPDATE`); err != nil {
+		t.Fatalf("lock milk: %v", err)
+	}
+
+	// 20 of 30 milk: the stock covers one order but not two.
+	var wg sync.WaitGroup
+	orders := make([]Order, 2)
+	errs := make([]error, 2)
+	for i := range orders {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			orders[i], errs[i] = svc.CreateOrder(ctx, "same-key", "customer", CreateOrderInput{
+				Lines: []OrderLineInput{{ProductID: "milk", Qty: 20}},
+			})
+		}()
+	}
+
+	for waiting := 0; waiting < 2; time.Sleep(10 * time.Millisecond) {
+		if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM pg_locks WHERE NOT granted`).Scan(&waiting); err != nil {
+			t.Fatalf("wait for both requests to block: %v", err)
+		}
+	}
+	if err := blocker.Rollback(); err != nil {
+		t.Fatalf("release milk: %v", err)
+	}
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+	}
+	if orders[0].ID != orders[1].ID {
+		t.Fatalf("got different orders %s and %s for the same key", orders[0].ID, orders[1].ID)
 	}
 	if got := getReserved(t, pool, "milk"); got != 20 {
 		t.Fatalf("milk reserved = %d, want 20", got)
