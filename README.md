@@ -65,6 +65,7 @@ For detailed architectural reasoning and bugs encountered during development, se
 
 ```text
 Order:  CREATED ──(StartPicking)──▶ PICKING ──(CompletePicking, 0 PENDING items)──▶ READY
+           └───────(expires after 15 min)─▶ CANCELLED  (reserved -= qty, released by a background worker)
 
 Item:   PENDING ──(PickItem)─────────▶ PICKED   (total -= qty, reserved -= qty)
            └───────(MarkItemMissing)─▶ MISSING  (reserved -= qty, order total recalculated)

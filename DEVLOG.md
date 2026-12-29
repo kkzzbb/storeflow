@@ -29,7 +29,7 @@ Handling concurrent requests safely was one of the main design considerations, p
 I kept some parts of the system deliberately simple to focus on the core inventory, ordering, and picking workflows.
 
 - **Authentication:** Instead of implementing JWT or OIDC, I use static Bearer tokens mapped to three roles: `customer`, `picker`, and `manager`.
-- **Order expiry:** Orders are checked for expiry when an operation is performed, using `expires_at > now()`. There is no separate background worker to periodically process expired orders.
+- **Order expiry:** `StartPicking` rejects expired orders using `expires_at > now()`. A background worker in the server process also runs every minute, cancels expired `CREATED` orders, and releases their reserved stock in the same transaction. It locks orders with `FOR UPDATE SKIP LOCKED`, so several server instances can run it safely. Stock can therefore stay reserved for up to about a minute after an order expires.
 - **Idempotency cleanup:** Idempotency records are stored in PostgreSQL, but I have not implemented a background job to remove old records yet.
 
 ### 5. Out-of-Stock Handling and Scope Control

@@ -68,6 +68,18 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Deferred after pool.Close, so the worker always stops before the database closes.
+	workerCtx, cancelWorker := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		svc.RunExpiryWorker(workerCtx, app.ExpirySweepInterval, logger)
+	}()
+	defer func() {
+		cancelWorker()
+		<-workerDone
+	}()
+
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("server listening", "addr", srv.Addr)
