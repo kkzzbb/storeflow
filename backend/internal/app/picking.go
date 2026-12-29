@@ -32,7 +32,7 @@ type markMissingPayload struct {
 }
 
 // StartPicking transitions an unexpired CREATED order into PICKING using a Compare-And-Swap (CAS) guard.
-func (s *Service) StartPicking(ctx context.Context, actionID, actorRole, orderID string) (Order, error) {
+func (s *Service) StartPicking(ctx context.Context, actionID string, actor Actor, orderID string) (Order, error) {
 	orderID = strings.TrimSpace(orderID)
 	if orderID == "" {
 		return Order{}, fmt.Errorf("%w: order_id is required", ErrBadRequest)
@@ -42,17 +42,18 @@ func (s *Service) StartPicking(ctx context.Context, actionID, actorRole, orderID
 		ctx,
 		s,
 		actionID,
-		actorRole,
+		actor,
 		orderActionPayload{Action: "START_PICKING", OrderID: orderID},
 		func(ctx context.Context, tx *sql.Tx) (Order, error) {
 			res, err := tx.ExecContext(
 				ctx,
 				`UPDATE orders
-				SET status = 'PICKING', updated_at = now()
+				SET status = 'PICKING', picker_id = $2, updated_at = now()
 				WHERE id = $1
 					AND status = 'CREATED'
 					AND expires_at > now()`,
 				orderID,
+				actor.ID,
 			)
 			if err != nil {
 				return Order{}, fmt.Errorf("start picking update %s: %w", orderID, err)
@@ -83,13 +84,13 @@ func (s *Service) StartPicking(ctx context.Context, actionID, actorRole, orderID
 				return Order{}, fmt.Errorf("%w: cannot start picking order in status %s", ErrConflict, status)
 			}
 
-			return getOrderTx(ctx, tx, orderID)
+			return getOrder(ctx, tx, orderID)
 		},
 	)
 }
 
 // PickItem marks a PENDING order item as PICKED and consumes reserved shelf stock.
-func (s *Service) PickItem(ctx context.Context, actionID, actorRole, orderID, itemID string) (Order, error) {
+func (s *Service) PickItem(ctx context.Context, actionID string, actor Actor, orderID, itemID string) (Order, error) {
 	orderID = strings.TrimSpace(orderID)
 	itemID = strings.TrimSpace(itemID)
 	if orderID == "" || itemID == "" {
@@ -100,29 +101,17 @@ func (s *Service) PickItem(ctx context.Context, actionID, actorRole, orderID, it
 		ctx,
 		s,
 		actionID,
-		actorRole,
+		actor,
 		pickItemPayload{Action: "PICK_ITEM", OrderID: orderID, ItemID: itemID},
 		func(ctx context.Context, tx *sql.Tx) (Order, error) {
-			var orderStatus string
-			err := tx.QueryRowContext(
-				ctx,
-				`SELECT status FROM orders WHERE id = $1 FOR UPDATE`,
-				orderID,
-			).Scan(&orderStatus)
-			if errors.Is(err, sql.ErrNoRows) {
-				return Order{}, fmt.Errorf("%w: order %q not found", ErrNotFound, orderID)
-			}
-			if err != nil {
-				return Order{}, fmt.Errorf("lock order %s: %w", orderID, err)
-			}
-			if orderStatus != "PICKING" {
-				return Order{}, fmt.Errorf("%w: cannot pick items while order status is %s", ErrConflict, orderStatus)
+			if err := lockOrderForPicking(ctx, tx, actor, orderID); err != nil {
+				return Order{}, err
 			}
 
 			var productID string
 			var qty int
 			var itemStatus string
-			err = tx.QueryRowContext(
+			err := tx.QueryRowContext(
 				ctx,
 				`SELECT product_id, qty, status
 				FROM order_items
@@ -179,13 +168,13 @@ func (s *Service) PickItem(ctx context.Context, actionID, actorRole, orderID, it
 				return Order{}, fmt.Errorf("touch order %s updated_at: %w", orderID, err)
 			}
 
-			return getOrderTx(ctx, tx, orderID)
+			return getOrder(ctx, tx, orderID)
 		},
 	)
 }
 
 // CompletePicking transitions a PICKING order to PICKED once zero items remain PENDING.
-func (s *Service) CompletePicking(ctx context.Context, actionID, actorRole, orderID string) (Order, error) {
+func (s *Service) CompletePicking(ctx context.Context, actionID string, actor Actor, orderID string) (Order, error) {
 	orderID = strings.TrimSpace(orderID)
 	if orderID == "" {
 		return Order{}, fmt.Errorf("%w: order_id is required", ErrBadRequest)
@@ -195,23 +184,11 @@ func (s *Service) CompletePicking(ctx context.Context, actionID, actorRole, orde
 		ctx,
 		s,
 		actionID,
-		actorRole,
+		actor,
 		orderActionPayload{Action: "COMPLETE_PICKING", OrderID: orderID},
 		func(ctx context.Context, tx *sql.Tx) (Order, error) {
-			var orderStatus string
-			err := tx.QueryRowContext(
-				ctx,
-				`SELECT status FROM orders WHERE id = $1 FOR UPDATE`,
-				orderID,
-			).Scan(&orderStatus)
-			if errors.Is(err, sql.ErrNoRows) {
-				return Order{}, fmt.Errorf("%w: order %q not found", ErrNotFound, orderID)
-			}
-			if err != nil {
-				return Order{}, fmt.Errorf("lock order %s: %w", orderID, err)
-			}
-			if orderStatus != "PICKING" {
-				return Order{}, fmt.Errorf("%w: cannot complete picking order in status %s", ErrConflict, orderStatus)
+			if err := lockOrderForPicking(ctx, tx, actor, orderID); err != nil {
+				return Order{}, err
 			}
 
 			var pendingCount int
@@ -234,63 +211,38 @@ func (s *Service) CompletePicking(ctx context.Context, actionID, actorRole, orde
 				return Order{}, fmt.Errorf("complete picking udpate %s: %w", orderID, err)
 			}
 
-			return getOrderTx(ctx, tx, orderID)
+			return getOrder(ctx, tx, orderID)
 		},
 	)
 }
 
-func getOrderTx(ctx context.Context, tx *sql.Tx, orderID string) (Order, error) {
-	var o Order
+// lockOrderForPicking locks a PICKING order and checks that actor may work on it.
+// Pickers may only work on orders they started; managers may take over any order.
+func lockOrderForPicking(ctx context.Context, tx *sql.Tx, actor Actor, orderID string) error {
+	var status OrderStatus
+	var pickerID sql.NullString
 	err := tx.QueryRowContext(
 		ctx,
-		`SELECT id, status, total_cents, expires_at, created_at, updated_at
-		FROM orders
-		WHERE id = $1`,
+		`SELECT status, picker_id FROM orders WHERE id = $1 FOR UPDATE`,
 		orderID,
-	).Scan(&o.ID, &o.Status, &o.Total, &o.ExpiresAt, &o.CreatedAt, &o.UpdatedAt)
+	).Scan(&status, &pickerID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Order{}, fmt.Errorf("%w: order %q not found", ErrNotFound, orderID)
+		return fmt.Errorf("%w: order %q not found", ErrNotFound, orderID)
 	}
 	if err != nil {
-		return Order{}, fmt.Errorf("get order tx %s: %w", orderID, err)
+		return fmt.Errorf("lock order %s: %w", orderID, err)
 	}
-
-	rows, err := tx.QueryContext(
-		ctx,
-		`SELECT oi.id, oi.order_id, oi.product_id, p.name,
-			p.zone, p.aisle, oi.qty, oi.price_cents, oi.status, oi.version
-		FROM order_items oi
-		JOIN products p ON p.id = oi.product_id
-		WHERE oi.order_id = $1`,
-		orderID,
-	)
-	if err != nil {
-		return Order{}, fmt.Errorf("list order items tx %s: %w", orderID, err)
+	if status != OrderPicking {
+		return fmt.Errorf("%w: order %q must be PICKING, but is %s", ErrConflict, orderID, status)
 	}
-	defer rows.Close()
-
-	items := make([]OrderItem, 0)
-	for rows.Next() {
-		var it OrderItem
-		if err := rows.Scan(
-			&it.ID, &it.OrderID, &it.ProductID, &it.ProductName,
-			&it.Zone, &it.Aisle, &it.Qty, &it.Price, &it.Status, &it.Version, 
-		); err != nil {
-			return Order{}, fmt.Errorf("scan order item tx: %w", err)
-		}
-		items = append(items, it)
+	if actor.Role != RoleManager && pickerID.String != actor.ID {
+		return fmt.Errorf("%w: order %q is assigned to another picker", ErrForbidden, orderID)
 	}
-	if err := rows.Err(); err != nil {
-		return Order{}, fmt.Errorf("iterate order items tx: %w", err)
-	}
-
-	SortOrderItems(items)
-	o.Items = items
-	return o, nil
+	return nil
 }
 
 // MarkItemMissing marks a PENDIGN item as MISSING, releases its reservation, and recalculates the order total.
-func (s *Service) MarkItemMissing(ctx context.Context, actionID, actorRole, orderID, itemID string, in MarkItemMissingInput) (Order, error) {
+func (s *Service) MarkItemMissing(ctx context.Context, actionID string, actor Actor, orderID, itemID string, in MarkItemMissingInput) (Order, error) {
 	orderID = strings.TrimSpace(orderID)
 	itemID = strings.TrimSpace(itemID)
 	if orderID == "" || itemID == "" {
@@ -305,7 +257,7 @@ func (s *Service) MarkItemMissing(ctx context.Context, actionID, actorRole, orde
 		ctx,
 		s,
 		actionID,
-		actorRole,
+		actor,
 		markMissingPayload{
 			Action:	"MARK_ITEM_MISSING",
 			OrderID: orderID,
@@ -313,27 +265,15 @@ func (s *Service) MarkItemMissing(ctx context.Context, actionID, actorRole, orde
 			Version: expectedVersion,
 		},
 		func(ctx context.Context, tx *sql.Tx) (Order, error) {
-			var orderStatus OrderStatus
-			err := tx.QueryRowContext(
-				ctx,
-				`SELECT status FROM orders WHERE id = $1 FOR UPDATE`,
-				orderID,
-			).Scan(&orderStatus)
-			if errors.Is(err, sql.ErrNoRows) {
-				return Order{}, fmt.Errorf("%w: order %q not found", ErrNotFound, orderID)
-			}
-			if err != nil {
-				return Order{}, fmt.Errorf("lock order %s: %w", orderID, err)
-			}
-			if orderStatus != OrderPicking {
-				return Order{}, fmt.Errorf("%w: cannot mark item missing while order stauts is %s", ErrConflict, orderStatus)
+			if err := lockOrderForPicking(ctx, tx, actor, orderID); err != nil {
+				return Order{}, err
 			}
 
 			var productID string
 			var qty int
 			var itemStatus ItemStatus
 			var currentVersion int
-			err = tx.QueryRowContext(
+			err := tx.QueryRowContext(
 				ctx,
 				`SELECT product_id, qty, status, version
 				FROM order_items
@@ -386,7 +326,7 @@ func (s *Service) MarkItemMissing(ctx context.Context, actionID, actorRole, orde
 }
 
 func recalculateAndGetOrderTx(ctx context.Context, tx *sql.Tx, orderID string) (Order, error) {
-	o, err := getOrderTx(ctx, tx, orderID)
+	o, err := getOrder(ctx, tx, orderID)
 	if err != nil {
 		return Order{}, err
 	}
@@ -399,5 +339,5 @@ func recalculateAndGetOrderTx(ctx context.Context, tx *sql.Tx, orderID string) (
 	); err != nil {
 		return Order{}, fmt.Errorf("update recalculated total for %s: %w", orderID, err)
 	}
-	return getOrderTx(ctx, tx, orderID)
+	return getOrder(ctx, tx, orderID)
 }

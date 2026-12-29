@@ -38,17 +38,36 @@ func (s *Service) ListProducts(ctx context.Context) ([]Product, error) {
 	return products, nil
 }
 
-// GetOrder fetches a single order and its pick list sorted items.
-func (s *Service) GetOrder(ctx context.Context, orderID string) (Order, error) {
+// GetOrder fetches an order the actor is allowed to see. Customers only see their own orders;
+// anyone else's is reported as not found, so the response does not reveal that it exists.
+func (s *Service) GetOrder(ctx context.Context, actor Actor, orderID string) (Order, error) {
+	o, err := getOrder(ctx, s.DB, orderID)
+	if err != nil {
+		return Order{}, err
+	}
+	if actor.Role == RoleCustomer && o.CustomerID != actor.ID {
+		return Order{}, fmt.Errorf("%w: order %q not found", ErrNotFound, orderID)
+	}
+	return o, nil
+}
+
+// querier is implemented by both *sql.DB and *sql.Tx.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// getOrder loads an order and its items, sorted for picking.
+func getOrder(ctx context.Context, q querier, orderID string) (Order, error) {
 	var o Order
-	err := s.DB.QueryRowContext(
+	err := q.QueryRowContext(
 		ctx,
-		`SELECT id, status, total_cents, expires_at, created_at, updated_at
+		`SELECT id, customer_id, picker_id, status, total_cents, expires_at, created_at, updated_at
 		FROM orders
 		WHERE id = $1`,
 		orderID,
-	).Scan(&o.ID, &o.Status, &o.Total, &o.ExpiresAt, &o.CreatedAt, &o.UpdatedAt)
-	
+	).Scan(&o.ID, &o.CustomerID, &o.PickerID, &o.Status, &o.Total, &o.ExpiresAt, &o.CreatedAt, &o.UpdatedAt)
+
 	if errors.Is(err, sql.ErrNoRows) {
 		return Order{}, fmt.Errorf("%w: order %q not found", ErrNotFound, orderID)
 	}
@@ -56,7 +75,7 @@ func (s *Service) GetOrder(ctx context.Context, orderID string) (Order, error) {
 		return Order{}, fmt.Errorf("get order %s: %w", orderID, err)
 	}
 
-	rows, err := s.DB.QueryContext(
+	rows, err := q.QueryContext(
 		ctx,
 		`SELECT oi.id, oi.order_id, oi.product_id, p.name,
 			p.zone, p.aisle, oi.qty, oi.price_cents, oi.status, oi.version

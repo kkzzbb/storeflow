@@ -13,10 +13,16 @@ import (
 type Role string
 
 const (
-	RoleCustomer Role = "CUSTOMER"
-	RolePicker   Role = "PICKER"
-	RoleAdmin    Role = "ADMIN"
+	RoleCustomer Role = "customer"
+	RolePicker   Role = "picker"
+	RoleManager  Role = "manager"
 )
+
+// Actor is the authenticated user performing a request.
+type Actor struct {
+	ID   string
+	Role Role
+}
 
 // OrderStatus represents the possible states of an order.
 type OrderStatus string
@@ -87,13 +93,15 @@ type OrderItem struct {
 
 // Order represents a customer order and its current items.
 type Order struct {
-	ID        string      `json:"id"`
-	Status    OrderStatus `json:"status"`
-	Total     int64       `json:"total_cents"`
-	ExpiresAt time.Time   `json:"expires_at"`
-	CreatedAt time.Time   `json:"created_at"`
-	UpdatedAt time.Time   `json:"updated_at"`
-	Items     []OrderItem `json:"items"`
+	ID         string      `json:"id"`
+	CustomerID string      `json:"customer_id"`
+	PickerID   *string     `json:"picker_id"` // Null until picking starts.
+	Status     OrderStatus `json:"status"`
+	Total      int64       `json:"total_cents"`
+	ExpiresAt  time.Time   `json:"expires_at"`
+	CreatedAt  time.Time   `json:"created_at"`
+	UpdatedAt  time.Time   `json:"updated_at"`
+	Items      []OrderItem `json:"items"`
 }
 
 // NormalizeCart validates the cart, combines duplicate product lines, and sorts them by product ID.

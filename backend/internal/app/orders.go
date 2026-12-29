@@ -25,7 +25,7 @@ type lockedProduct struct {
 }
 
 // CreateOrder atomically validates stock, reserves inventory, and creates an order.
-func (s *Service) CreateOrder(ctx context.Context, actionID, role string, in CreateOrderInput) (Order, error) {
+func (s *Service) CreateOrder(ctx context.Context, actionID string, actor Actor, in CreateOrderInput) (Order, error) {
 	lines, err := NormalizeCart(in.Lines)
 	if err != nil {
 		return Order{}, err
@@ -34,7 +34,7 @@ func (s *Service) CreateOrder(ctx context.Context, actionID, role string, in Cre
 	// Pass normalized lines as the request payload so identical carts hash identically.
 	normalizedReq := CreateOrderInput{Lines: lines}
 
-	return Execute(ctx, s, actionID, role, normalizedReq, func(ctx context.Context, tx *sql.Tx) (Order, error) {
+	return Execute(ctx, s, actionID, actor, normalizedReq, func(ctx context.Context, tx *sql.Tx) (Order, error) {
 		productIDs := make([]string, len(lines))
 		for i, line := range lines {
 			productIDs[i] = line.ProductID
@@ -123,10 +123,10 @@ func (s *Service) CreateOrder(ctx context.Context, actionID, role string, in Cre
 		var expiresAt, createdAt, updatedAt time.Time
 		if err := tx.QueryRowContext(
 			ctx,
-			`INSERT INTO orders (id, status, total_cents, expires_at)
-			VALUES ($1, $2, $3, now() + make_interval(secs => $4))
+			`INSERT INTO orders (id, customer_id, status, total_cents, expires_at)
+			VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))
 			RETURNING expires_at, created_at, updated_at`,
-			orderID, OrderCreated, totalCents, OrderExpiryWindow.Seconds(),
+			orderID, actor.ID, OrderCreated, totalCents, OrderExpiryWindow.Seconds(),
 		).Scan(&expiresAt, &createdAt, &updatedAt); err != nil {
 				return Order{}, fmt.Errorf("insert order: %w", err)
 		}
@@ -146,13 +146,14 @@ func (s *Service) CreateOrder(ctx context.Context, actionID, role string, in Cre
 		SortOrderItems(items)
 
 		return Order{
-			ID:        orderID,
-			Status:    OrderCreated,
-			Total:     totalCents,
-			ExpiresAt: expiresAt,
-			CreatedAt: createdAt,
-			UpdatedAt: updatedAt,
-			Items:     items,
+			ID:         orderID,
+			CustomerID: actor.ID,
+			Status:     OrderCreated,
+			Total:      totalCents,
+			ExpiresAt:  expiresAt,
+			CreatedAt:  createdAt,
+			UpdatedAt:  updatedAt,
+			Items:      items,
 		}, nil
 	})
 }

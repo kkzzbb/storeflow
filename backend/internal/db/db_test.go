@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -81,5 +82,51 @@ func TestMigrateConcurrentServersOnEmptyDatabase(t *testing.T) {
 		if applied != len(files) {
 			t.Fatalf("round %d applied %d migrations, want %d", round, applied, len(files))
 		}
+	}
+}
+
+// An existing database with data from migration 001 must upgrade without losing orders.
+func TestMigrateUpgradesExistingOrders(t *testing.T) {
+	pool, _ := setupEmptyDB(t)
+	ctx := context.Background()
+
+	initSQL, err := os.ReadFile(filepath.Join(migrationsDir, "001_init.sql"))
+	if err != nil {
+		t.Fatalf("read 001: %v", err)
+	}
+	oldDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(oldDir, "001_init.sql"), initSQL, 0o600); err != nil {
+		t.Fatalf("write 001: %v", err)
+	}
+	if err := Migrate(ctx, pool, oldDir); err != nil {
+		t.Fatalf("migrate to 001: %v", err)
+	}
+	if _, err := pool.ExecContext(ctx, `
+		INSERT INTO orders (id, status, total_cents, expires_at) VALUES
+			('created', 'CREATED', 180, now()),
+			('picking', 'PICKING', 180, now()),
+			('ready', 'READY', 180, now());
+		INSERT INTO order_items (id, order_id, product_id, qty, price_cents, status, picked_at) VALUES
+			('i1', 'created', 'milk', 1, 180, 'PENDING', NULL),
+			('i2', 'ready', 'milk', 1, 180, 'PICKED', now());
+		INSERT INTO actions (id, role, fingerprint, request, result) VALUES ('k', 'customer', 'f', '{}', '{}');
+	`); err != nil {
+		t.Fatalf("insert old data: %v", err)
+	}
+
+	if err := Migrate(ctx, pool, migrationsDir); err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+
+	var orders, withPicker, actions int
+	if err := pool.QueryRowContext(ctx, `
+		SELECT (SELECT count(*) FROM orders WHERE customer_id = 'legacy'),
+			(SELECT count(*) FROM orders WHERE picker_id = 'legacy'),
+			(SELECT count(*) FROM actions WHERE actor_id = 'legacy')`,
+	).Scan(&orders, &withPicker, &actions); err != nil {
+		t.Fatalf("query upgraded data: %v", err)
+	}
+	if orders != 3 || withPicker != 2 || actions != 1 {
+		t.Fatalf("legacy (orders, with picker, actions) = (%d, %d, %d), want (3, 2, 1)", orders, withPicker, actions)
 	}
 }

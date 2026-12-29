@@ -14,7 +14,7 @@ import (
 
 func createTestOrder(t *testing.T, svc *Service, actionID string, lines ...OrderLineInput) Order {
 	t.Helper()
-	order, err := svc.CreateOrder(context.Background(), actionID, "customer", CreateOrderInput{Lines: lines})
+	order, err := svc.CreateOrder(context.Background(), actionID, testCustomer, CreateOrderInput{Lines: lines})
 	if err != nil {
 		t.Fatalf("CreateOrder(%s): %v", actionID, err)
 	}
@@ -30,7 +30,7 @@ func expireOrder(t *testing.T, pool *sql.DB, orderID string) {
 
 func assertOrderStatus(t *testing.T, svc *Service, orderID string, want OrderStatus) {
 	t.Helper()
-	order, err := svc.GetOrder(context.Background(), orderID)
+	order, err := svc.GetOrder(context.Background(), testManager, orderID)
 	if err != nil {
 		t.Fatalf("GetOrder(%s): %v", orderID, err)
 	}
@@ -55,7 +55,7 @@ func TestReleaseExpiredOrdersOnlyAffectsExpiredCreatedOrders(t *testing.T) {
 	expiredB := createTestOrder(t, svc, "exp-b", OrderLineInput{ProductID: "milk", Qty: 4})
 	active := createTestOrder(t, svc, "exp-active", OrderLineInput{ProductID: "milk", Qty: 3})
 	picking := createTestOrder(t, svc, "exp-picking", OrderLineInput{ProductID: "milk", Qty: 1})
-	if _, err := svc.StartPicking(ctx, "exp-start", "picker", picking.ID); err != nil {
+	if _, err := svc.StartPicking(ctx, "exp-start", testPicker, picking.ID); err != nil {
 		t.Fatalf("StartPicking: %v", err)
 	}
 	for _, id := range []string{expiredA.ID, expiredB.ID, picking.ID} {
@@ -80,7 +80,7 @@ func TestReleaseExpiredOrdersOnlyAffectsExpiredCreatedOrders(t *testing.T) {
 	}
 	assertStock(t, pool, "milk", 30, 4)
 
-	if _, err := svc.StartPicking(ctx, "exp-late", "picker", expiredA.ID); !errors.Is(err, ErrConflict) {
+	if _, err := svc.StartPicking(ctx, "exp-late", testPicker, expiredA.ID); !errors.Is(err, ErrConflict) {
 		t.Fatalf("StartPicking on cancelled order = %v, want ErrConflict", err)
 	}
 
@@ -102,7 +102,7 @@ func TestReleaseExpiredOrdersSkipsLockedOrder(t *testing.T) {
 		t.Fatalf("begin tx: %v", err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE orders SET status = 'PICKING' WHERE id = $1`, order.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE orders SET status = 'PICKING', picker_id = 'picker-1' WHERE id = $1`, order.ID); err != nil {
 		t.Fatalf("claim order: %v", err)
 	}
 

@@ -17,16 +17,16 @@ import (
 
 const maxBodyBytes = 1 << 20
 
-type roleCtxKey struct{}
+type actorCtxKey struct{}
 
 type Server struct {
 	svc    *app.Service
 	db     *sql.DB
-	tokens map[string]string
+	tokens map[string]app.Actor
 }
 
 // NewHandler wires all HTTP routes, auth checks, and health probes.
-func NewHandler(svc *app.Service, db *sql.DB, tokens map[string]string) http.Handler {
+func NewHandler(svc *app.Service, db *sql.DB, tokens map[string]app.Actor) http.Handler {
 	s := &Server{
 		svc:    svc,
 		db:     db,
@@ -38,14 +38,14 @@ func NewHandler(svc *app.Service, db *sql.DB, tokens map[string]string) http.Han
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /readyz", s.handleReadyz)
 
-	mux.HandleFunc("GET /products", s.requireRole(s.handleListProducts, "customer", "picker", "manager"))
-	mux.HandleFunc("POST /orders", s.requireRole(s.handleCreateOrder, "customer"))
-	mux.HandleFunc("GET /orders/{id}", s.requireRole(s.handleGetOrder, "customer", "picker", "manager"))
+	mux.HandleFunc("GET /products", s.requireRole(s.handleListProducts, app.RoleCustomer, app.RolePicker, app.RoleManager))
+	mux.HandleFunc("POST /orders", s.requireRole(s.handleCreateOrder, app.RoleCustomer))
+	mux.HandleFunc("GET /orders/{id}", s.requireRole(s.handleGetOrder, app.RoleCustomer, app.RolePicker, app.RoleManager))
 
-	mux.HandleFunc("POST /orders/{id}/start-picking", s.requireRole(s.handleStartPicking, "picker", "manager"))
-	mux.HandleFunc("POST /orders/{id}/items/{itemId}/pick", s.requireRole(s.handlePickItem, "picker", "manager"))
-	mux.HandleFunc("POST /orders/{id}/complete-picking", s.requireRole(s.handleCompletePicking, "picker", "manager"))
-	mux.HandleFunc("POST /orders/{id}/items/{itemId}/missing", s.requireRole(s.handleMarkItemMissing, "picker", "manager"))
+	mux.HandleFunc("POST /orders/{id}/start-picking", s.requireRole(s.handleStartPicking, app.RolePicker, app.RoleManager))
+	mux.HandleFunc("POST /orders/{id}/items/{itemId}/pick", s.requireRole(s.handlePickItem, app.RolePicker, app.RoleManager))
+	mux.HandleFunc("POST /orders/{id}/complete-picking", s.requireRole(s.handleCompletePicking, app.RolePicker, app.RoleManager))
+	mux.HandleFunc("POST /orders/{id}/items/{itemId}/missing", s.requireRole(s.handleMarkItemMissing, app.RolePicker, app.RoleManager))
 	return mux
 }
 
@@ -88,8 +88,8 @@ func (s *Server) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	role := roleFromContext(r.Context())
-	order, err := s.svc.CreateOrder(r.Context(), actionID, role, in)
+	actor := actorFromContext(r.Context())
+	order, err := s.svc.CreateOrder(r.Context(), actionID, actor, in)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -100,7 +100,7 @@ func (s *Server) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetOrder(w http.ResponseWriter, r *http.Request) {
 	orderID := r.PathValue("id")
-	order, err := s.svc.GetOrder(r.Context(), orderID)
+	order, err := s.svc.GetOrder(r.Context(), actorFromContext(r.Context()), orderID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -118,8 +118,8 @@ func (s *Server) handleStartPicking(w http.ResponseWriter, r *http.Request) {
 	}
 
 	orderID := r.PathValue("id")
-	role := roleFromContext(r.Context())
-	order, err := s.svc.StartPicking(r.Context(), actionID, role, orderID)
+	actor := actorFromContext(r.Context())
+	order, err := s.svc.StartPicking(r.Context(), actionID, actor, orderID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -138,8 +138,8 @@ func (s *Server) handlePickItem(w http.ResponseWriter, r *http.Request) {
 
 	orderID := r.PathValue("id")
 	itemID := r.PathValue("itemId")
-	role := roleFromContext(r.Context())
-	order, err := s.svc.PickItem(r.Context(), actionID, role, orderID, itemID)
+	actor := actorFromContext(r.Context())
+	order, err := s.svc.PickItem(r.Context(), actionID, actor, orderID, itemID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -157,8 +157,8 @@ func (s *Server) handleCompletePicking(w http.ResponseWriter, r *http.Request) {
 	}
 
 	orderID := r.PathValue("id")
-	role := roleFromContext(r.Context())
-	order, err := s.svc.CompletePicking(r.Context(), actionID, role, orderID)
+	actor := actorFromContext(r.Context())
+	order, err := s.svc.CompletePicking(r.Context(), actionID, actor, orderID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -182,7 +182,7 @@ func (s *Server) handleMarkItemMissing(w http.ResponseWriter, r *http.Request) {
 	order, err := s.svc.MarkItemMissing(
 		r.Context(),
 		actionID,
-		roleFromContext(r.Context()),
+		actorFromContext(r.Context()),
 		r.PathValue("id"),
 		r.PathValue("itemId"),
 		in,
@@ -195,7 +195,7 @@ func (s *Server) handleMarkItemMissing(w http.ResponseWriter, r *http.Request) {
 }
 
 // requireRole enforces Bearer token authentication and role authorization.
-func (s *Server) requireRole(next http.HandlerFunc, allowed ...string) http.HandlerFunc {
+func (s *Server) requireRole(next http.HandlerFunc, allowed ...app.Role) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
 		token, ok := strings.CutPrefix(auth, "Bearer ")
@@ -204,25 +204,25 @@ func (s *Server) requireRole(next http.HandlerFunc, allowed ...string) http.Hand
 			return
 		}
 
-		role, valid := s.tokens[token]
+		actor, valid := s.tokens[token]
 		if !valid {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid token"})
 			return
 		}
 
-		if !slices.Contains(allowed, role) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden for role " + role})
+		if !slices.Contains(allowed, actor.Role) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden for role " + string(actor.Role)})
 			return
 		}
 
-		ctx := context.WithValue(r.Context(), roleCtxKey{}, role)
+		ctx := context.WithValue(r.Context(), actorCtxKey{}, actor)
 		next(w, r.WithContext(ctx))
 	}
 }
 
-func roleFromContext(ctx context.Context) string {
-	role, _ := ctx.Value(roleCtxKey{}).(string)
-	return role
+func actorFromContext(ctx context.Context) app.Actor {
+	actor, _ := ctx.Value(actorCtxKey{}).(app.Actor)
+	return actor
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
@@ -254,6 +254,8 @@ func writeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, app.ErrBadRequest):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	case errors.Is(err, app.ErrForbidden):
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
 	case errors.Is(err, app.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 	case errors.Is(err, app.ErrConflict):

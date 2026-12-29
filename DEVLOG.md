@@ -28,16 +28,24 @@ Handling concurrent requests safely was one of the main design considerations, p
 
 I kept some parts of the system deliberately simple to focus on the core inventory, ordering, and picking workflows.
 
-- **Authentication:** Instead of implementing JWT or OIDC, I use static Bearer tokens mapped to three roles: `customer`, `picker`, and `manager`.
+- **Authentication:** Instead of implementing JWT or OIDC, I use static Bearer tokens, each mapped to one user ID and one of three roles: `customer`, `picker`, or `manager`.
 - **Order expiry:** `StartPicking` rejects expired orders using `expires_at > now()`. A background worker in the server process also runs every minute, cancels expired `CREATED` orders, and releases their reserved stock in the same transaction. It locks orders with `FOR UPDATE SKIP LOCKED`, so several server instances can run it safely. Stock can therefore stay reserved for up to about a minute after an order expires.
 - **Idempotency cleanup:** Idempotency records are stored in PostgreSQL, but I have not implemented a background job to remove old records yet.
 
-### 5. Out-of-Stock Handling and Scope Control
+### 5. Ownership and Schema Cleanup (`002_ownership_and_cleanup.sql`)
+
+- **Order ownership:** Tokens originally identified only a role, so any customer who knew an order ID could read that order. Orders now store `customer_id`, and another customer's order returns `404` so the response does not confirm that it exists.
+- **Assigned picker:** `StartPicking` stopped two pickers from claiming the same order, but it did not record who won. Orders now store `picker_id`. Only the assigned picker can continue the order, while a manager can take over if the picker has to stop.
+- **Idempotency keys per user:** The `actions` primary key changed from `id` to `(actor_id, id)`. Clients generate the keys, so a key shared by two users must not return one user's order to the other.
+- **Cleanup:** I removed the unused `stock_events` table and an `order_items(order_id)` index that duplicated the one created by `UNIQUE (order_id, product_id)`. I also added a `CHECK` so `picked_at` is set exactly when an item is `PICKED`.
+- **Trade-off:** Orders and idempotency records created before this migration have no known user, so they are assigned to the placeholder `legacy`. Only managers can finish orders that were already being picked.
+
+### 6. Out-of-Stock Handling and Scope Control
 
 - **Optimistic item versioning (`order_items.version`):** When marking an item as `MISSING`, `MarkItemMissing` verifies the caller's expected `version` before updating. I used a pointer (`*int`) in the request struct so the API can distinguish a missing JSON field (`400 Bad Request`) from an explicit `0`. Once validated, the transaction releases the item's `reserved` stock, increments `version`, and recalculates `orders.total_cents`.
 - **Deliberate scope decision:** I initially planned a full multi-step product substitution workflow (`substitute_pairs`, `AWAITING_SUBSTITUTION`, `PROPOSED`), but removed the unused tables and statuses to keep the MVP schema and state machine cohesive with zero dead code. Full substitutions are tracked under Future Work in `README.md`.
 
-### 6. Operational Readiness (Graceful Shutdown and Structured Logging)
+### 7. Operational Readiness (Graceful Shutdown and Structured Logging)
 
 - **Graceful shutdown:** `cmd/server/main.go` listens for `SIGINT` and `SIGTERM` using `signal.NotifyContext` and runs `http.Server.Shutdown` with a 10-second timeout so in-flight database transactions can complete before the connection pool closes.
 - **Safe concurrent startup:** Migrations run in one transaction that first takes a PostgreSQL advisory lock. If several servers start together, one applies the migrations while the others wait and then find nothing left to do. Without the lock, two servers starting on an empty database tried to create the same tables and one of them failed.

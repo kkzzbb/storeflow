@@ -35,10 +35,12 @@ func setupTestServer(t *testing.T) *httptest.Server {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	tokens := map[string]string{
-		"cust-tok": "customer",
-		"pick-tok": "picker",
-		"magr-tok": "manager",
+	tokens := map[string]app.Actor{
+		"cust-tok":  {ID: "customer-1", Role: app.RoleCustomer},
+		"cust2-tok": {ID: "customer-2", Role: app.RoleCustomer},
+		"pick-tok":  {ID: "picker-1", Role: app.RolePicker},
+		"pick2-tok": {ID: "picker-2", Role: app.RolePicker},
+		"magr-tok":  {ID: "manager-1", Role: app.RoleManager},
 	}
 
 	ts := httptest.NewServer(NewHandler(app.NewService(pool), pool, tokens))

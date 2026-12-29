@@ -47,10 +47,17 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("database migration failed: %v", err)
 	}
 
-	tokens := map[string]string{
-		envOr("CUSTOMER_TOKEN", "dev-customer-token"): "customer",
-		envOr("PICKER_TOKEN", "dev-picker-token"): "picker",
-		envOr("MANAGER_TOKEN", "dev-manager-token"): "manager",
+	tokens := map[string]app.Actor{
+		envOr("CUSTOMER_TOKEN", "dev-customer-token"): {ID: "customer-1", Role: app.RoleCustomer},
+		envOr("PICKER_TOKEN", "dev-picker-token"):     {ID: "picker-1", Role: app.RolePicker},
+		envOr("MANAGER_TOKEN", "dev-manager-token"):   {ID: "manager-1", Role: app.RoleManager},
+	}
+	// Optional second users for trying out ownership checks. They have no default token.
+	if token := os.Getenv("CUSTOMER2_TOKEN"); token != "" {
+		tokens[token] = app.Actor{ID: "customer-2", Role: app.RoleCustomer}
+	}
+	if token := os.Getenv("PICKER2_TOKEN"); token != "" {
+		tokens[token] = app.Actor{ID: "picker-2", Role: app.RolePicker}
 	}
 
 	svc := app.NewService(pool)

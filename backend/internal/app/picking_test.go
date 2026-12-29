@@ -22,7 +22,7 @@ func TestPickingLifecycleAndStockDeduction(t *testing.T) {
 
 	initialTotal, _ := getStock(t, pool, "milk")
 
-	order, err := svc.CreateOrder(ctx, "ord-pick-1", "customer", CreateOrderInput{
+	order, err := svc.CreateOrder(ctx, "ord-pick-1", testCustomer, CreateOrderInput{
 		Lines: []OrderLineInput{
 			{ProductID: "milk", Qty: 3},
 			{ProductID: "apple", Qty: 2},
@@ -32,12 +32,12 @@ func TestPickingLifecycleAndStockDeduction(t *testing.T) {
 		t.Fatalf("CreateOrder failed: %v", err)
 	}
 
-	_, err = svc.PickItem(ctx, "pick-early", "picker", order.ID, order.Items[0].ID)
+	_, err = svc.PickItem(ctx, "pick-early", testPicker, order.ID, order.Items[0].ID)
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("PickItem before StartPicking = %v, want ErrConflict", err)
 	}
 
-	order, err = svc.StartPicking(ctx, "start-1", "picker", order.ID)
+	order, err = svc.StartPicking(ctx, "start-1", testPicker, order.ID)
 	if err != nil {
 		t.Fatalf("StartPicking failed: %v", err)
 	}
@@ -46,22 +46,22 @@ func TestPickingLifecycleAndStockDeduction(t *testing.T) {
 	}
 
 	firstItem := order.Items[0]
-	order, err = svc.PickItem(ctx, "pick-item-1", "picker", order.ID, firstItem.ID)
+	order, err = svc.PickItem(ctx, "pick-item-1", testPicker, order.ID, firstItem.ID)
 	if err != nil {
 		t.Fatalf("PickItem 1 failed: %v", err)
 	}
-	order, err = svc.PickItem(ctx, "pick-item-1", "picker", order.ID, firstItem.ID)
+	order, err = svc.PickItem(ctx, "pick-item-1", testPicker, order.ID, firstItem.ID)
 	if err != nil {
 		t.Fatalf("PickItem 1 retry failed: %v", err)
 	}
 
-	_, err = svc.CompletePicking(ctx, "complete-early", "picker", order.ID)
+	_, err = svc.CompletePicking(ctx, "complete-early", testPicker, order.ID)
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("CompletePicking with pending item = %v, want ErrConflict", err)
 	}
 
 	secondItem := order.Items[1]
-	order, err = svc.PickItem(ctx, "pick-item-2", "picker", order.ID, secondItem.ID)
+	order, err = svc.PickItem(ctx, "pick-item-2", testPicker, order.ID, secondItem.ID)
 	if err != nil {
 		t.Fatalf("PickItem 2 failed: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestPickingLifecycleAndStockDeduction(t *testing.T) {
 		t.Fatalf("milk stock = (total=%d, reserved=%d), want (total=%d, reserved=0)", gotTotal, gotReserved, initialTotal-3)
 	}
 
-	order, err = svc.CompletePicking(ctx, "complete-1", "picker", order.ID)
+	order, err = svc.CompletePicking(ctx, "complete-1", testPicker, order.ID)
 	if err != nil {
 		t.Fatalf("CompletePicking failed: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestStartPickingConcurrentClaimRace(t *testing.T) {
 	svc, _ := setupTestService(t)
 	ctx := context.Background()
 
-	order, err := svc.CreateOrder(ctx, "ord-race", "customer", CreateOrderInput{
+	order, err := svc.CreateOrder(ctx, "ord-race", testCustomer, CreateOrderInput{
 		Lines: []OrderLineInput{{ProductID: "milk", Qty: 1}},
 	})
 	if err != nil {
@@ -98,7 +98,7 @@ func TestStartPickingConcurrentClaimRace(t *testing.T) {
 		wg.Add(1)
 		go func(idx int, id string) {
 			defer wg.Done()
-			_, errs[idx] = svc.StartPicking(ctx, id, "picker", order.ID)
+			_, errs[idx] = svc.StartPicking(ctx, id, testPicker, order.ID)
 		}(i, actionID)
 	}
 	wg.Wait()
@@ -123,7 +123,7 @@ func TestMarkItemMissingReleasesStockAndRecalculateTotal(t *testing.T) {
 	svc, pool := setupTestService(t)
 	ctx := context.Background()
 
-	order, err := svc.CreateOrder(ctx, "miss-ord-1", "customer", CreateOrderInput{
+	order, err := svc.CreateOrder(ctx, "miss-ord-1", testCustomer, CreateOrderInput{
 		Lines: []OrderLineInput{
 			{ProductID: "milk", Qty: 2},
 			{ProductID: "apple", Qty: 1},
@@ -132,7 +132,7 @@ func TestMarkItemMissingReleasesStockAndRecalculateTotal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrder: %v", err)
 	}
-	order, err = svc.StartPicking(ctx, "miss-start-1", "picker", order.ID)
+	order, err = svc.StartPicking(ctx, "miss-start-1", testPicker, order.ID)
 	if err != nil {
 		t.Fatalf("StartPicking: %v", err)
 	}
@@ -147,18 +147,18 @@ func TestMarkItemMissingReleasesStockAndRecalculateTotal(t *testing.T) {
 	}
 
 	staleVer := 99
-	_, err = svc.MarkItemMissing(ctx, "miss-stale", "picker", order.ID, milkItem.ID, MarkItemMissingInput{Version: &staleVer})
+	_, err = svc.MarkItemMissing(ctx, "miss-stale", testPicker, order.ID, milkItem.ID, MarkItemMissingInput{Version: &staleVer})
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale version err %v, want ErrConflict", err)
 	}
 
-	_, err = svc.MarkItemMissing(ctx, "miss-nil", "picker", order.ID, milkItem.ID, MarkItemMissingInput{})
+	_, err = svc.MarkItemMissing(ctx, "miss-nil", testPicker, order.ID, milkItem.ID, MarkItemMissingInput{})
 	if !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("nil version err = %v, want ErrBadRequest", err)
 	}
 
 	ver := milkItem.Version
-	order, err = svc.MarkItemMissing(ctx, "miss-ok", "picker", order.ID, milkItem.ID, MarkItemMissingInput{Version: &ver})
+	order, err = svc.MarkItemMissing(ctx, "miss-ok", testPicker, order.ID, milkItem.ID, MarkItemMissingInput{Version: &ver})
 	if err != nil {
 		t.Fatalf("MarkItemMissing: %v", err)
 	}
@@ -171,10 +171,10 @@ func TestMarkItemMissingReleasesStockAndRecalculateTotal(t *testing.T) {
 		t.Fatalf("milk reserved = %d, want 0", milkReserved)
 	}
 
-	if _, err := svc.PickItem(ctx, "miss-pick-apple", "picker", order.ID, appleItem.ID); err != nil {
+	if _, err := svc.PickItem(ctx, "miss-pick-apple", testPicker, order.ID, appleItem.ID); err != nil {
 		t.Fatalf("PickItem(apple): %v", err)
 	}
-	order, err = svc.CompletePicking(ctx, "miss-comp", "picker", order.ID)
+	order, err = svc.CompletePicking(ctx, "miss-comp", testPicker, order.ID)
 	if err != nil {
 		t.Fatalf("CompletePicking: %v", err)
 	}

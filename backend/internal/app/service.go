@@ -24,11 +24,12 @@ func NewService(db *sql.DB) *Service {
 }
 
 // Execute runs fn inside a single database transaction with idempotency backed by the actions table.
+// Keys belong to the actor, so two users can send the same key without affecting each other.
 func Execute[T any](
 	ctx context.Context,
 	s *Service,
 	actionID string,
-	role string,
+	actor Actor,
 	req any,
 	fn func(ctx context.Context, tx *sql.Tx) (T, error),
 ) (T, error) {
@@ -55,12 +56,12 @@ func Execute[T any](
 	if _, err := tx.ExecContext(
 		ctx,
 		`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
-		actionID,
+		actor.ID+":"+actionID,
 	); err != nil {
 		return zero, fmt.Errorf("lock action %s: %w", actionID, err)
 	}
 
-	savedRes, found, err := checkAction(ctx, tx, actionID, fingerprint)
+	savedRes, found, err := checkAction(ctx, tx, actor.ID, actionID, fingerprint)
 	if err != nil {
 		return zero, err
 	}
@@ -84,14 +85,14 @@ func Execute[T any](
 
 	_, err = tx.ExecContext(
 		ctx,
-		`INSERT INTO actions (id, role, fingerprint, request, result)
-		VALUES ($1, $2, $3, $4, $5)`,
-		actionID, role, fingerprint, reqJSON, resJSON,
+		`INSERT INTO actions (actor_id, id, role, fingerprint, request, result)
+		VALUES ($1, $2, $3, $4, $5, $6)`,
+		actor.ID, actionID, actor.Role, fingerprint, reqJSON, resJSON,
 	)
 	if err != nil {
 		if isUniqueViolation(err) {
 			_ = tx.Rollback()
-			return loadComittedAction[T](ctx, s.DB, actionID, fingerprint)
+			return loadComittedAction[T](ctx, s.DB, actor.ID, actionID, fingerprint)
 		}
 		return zero, fmt.Errorf("insert action: %w", err)
 	}
@@ -103,14 +104,14 @@ func Execute[T any](
 	return res, nil
 }
 
-func checkAction(ctx context.Context, tx *sql.Tx, actionID, fingerprint string) ([]byte, bool, error) {
+func checkAction(ctx context.Context, tx *sql.Tx, actorID, actionID, fingerprint string) ([]byte, bool, error) {
 	var savedFingerprint string
 	var savedResult []byte
 
 	err := tx.QueryRowContext(
 		ctx,
-		`SELECT fingerprint, result FROM actions WHERE id = $1`,
-		actionID,
+		`SELECT fingerprint, result FROM actions WHERE actor_id = $1 AND id = $2`,
+		actorID, actionID,
 	).Scan(&savedFingerprint, &savedResult)
 
 	if errors.Is(err, sql.ErrNoRows) {
@@ -125,15 +126,15 @@ func checkAction(ctx context.Context, tx *sql.Tx, actionID, fingerprint string) 
 	return savedResult, true, nil
 }
 
-func loadComittedAction[T any](ctx context.Context, db *sql.DB, actionID, fingerprint string) (T, error) {
+func loadComittedAction[T any](ctx context.Context, db *sql.DB, actorID, actionID, fingerprint string) (T, error) {
 	var zero T
 	var savedFingerprint string
 	var savedResult []byte
 
 	err := db.QueryRowContext(
 		ctx,
-		`SELECT fingerprint, result FROM actions WHERE id = $1`,
-		actionID,
+		`SELECT fingerprint, result FROM actions WHERE actor_id = $1 AND id = $2`,
+		actorID, actionID,
 	).Scan(&savedFingerprint, &savedResult)
 	if err != nil {
 		return zero, fmt.Errorf("reload committed action %s: %w", actionID, err)

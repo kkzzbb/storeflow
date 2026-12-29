@@ -12,6 +12,12 @@ import (
 	"storeflow/backend/internal/db"
 )
 
+var (
+	testCustomer = Actor{ID: "customer-1", Role: RoleCustomer}
+	testPicker   = Actor{ID: "picker-1", Role: RolePicker}
+	testManager  = Actor{ID: "manager-1", Role: RoleManager}
+)
+
 func setupTestService(t *testing.T) (*Service, *sql.DB) {
 	t.Helper()
 
@@ -58,7 +64,7 @@ func TestCreateOrderIdempotencyAndConflict(t *testing.T) {
 	}
 
 	// First call creates the order and reserves stock.
-	first, err := svc.CreateOrder(ctx, "action1", "customer", req)
+	first, err := svc.CreateOrder(ctx, "action1", testCustomer, req)
 	if err != nil {
 		t.Fatalf("first CreateOrder failed: %v", err)
 	}
@@ -67,7 +73,7 @@ func TestCreateOrderIdempotencyAndConflict(t *testing.T) {
 	}
 
 	// Retry with same action ID and same payload returns exact same order.
-	second, err := svc.CreateOrder(ctx, "action1", "customer", req)
+	second, err := svc.CreateOrder(ctx, "action1", testCustomer, req)
 	if err != nil {
 		t.Fatalf("retry CreateOrder failed: %v", err)
 	}
@@ -84,7 +90,7 @@ func TestCreateOrderIdempotencyAndConflict(t *testing.T) {
 			{ProductID: "milk", Qty: 5},
 		},
 	}
-	_, err = svc.CreateOrder(ctx, "action1", "customer", differentReq)
+	_, err = svc.CreateOrder(ctx, "action1", testCustomer, differentReq)
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("expected ErrConflict on payload mismatch, got %v", err)
 	}
@@ -95,7 +101,7 @@ func TestCreateOrderRollbackOnInsufficientStock(t *testing.T) {
 	ctx := context.Background()
 
 	// apple has 30 available, milk only has 30 (request 31 fails)
-	_, err := svc.CreateOrder(ctx, "act-rollback", "customer", CreateOrderInput{
+	_, err := svc.CreateOrder(ctx, "act-rollback", testCustomer, CreateOrderInput{
 		Lines: []OrderLineInput{
 			{ProductID: "apple", Qty: 5},
 			{ProductID: "milk", Qty: 31},
@@ -123,7 +129,7 @@ func TestCreateOrderConcurrentNoOversell(t *testing.T) {
 		wg.Add(1)
 		go func(idx int, id string) {
 			defer wg.Done()
-			_, errs[idx] = svc.CreateOrder(ctx, id, "customer", CreateOrderInput{
+			_, errs[idx] = svc.CreateOrder(ctx, id, testCustomer, CreateOrderInput{
 				Lines: []OrderLineInput{
 					{ProductID: "milk", Qty: 20},
 				},
@@ -174,7 +180,7 @@ func TestCreateOrderConcurrentRetryReturnsSameOrder(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			orders[i], errs[i] = svc.CreateOrder(ctx, "same-key", "customer", CreateOrderInput{
+			orders[i], errs[i] = svc.CreateOrder(ctx, "same-key", testCustomer, CreateOrderInput{
 				Lines: []OrderLineInput{{ProductID: "milk", Qty: 20}},
 			})
 		}()
