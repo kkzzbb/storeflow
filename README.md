@@ -29,7 +29,7 @@ Client (Customer / Picker / Manager)
 └─────────────────────────────────────────────┘
 ```
 
-At startup, `cmd/server` uses `internal/db` to open the connection pool and apply migrations. It also starts the background worker that cancels expired orders.
+At startup, `cmd/server` uses `internal/db` to open the connection pool and apply migrations. It also starts the background worker that cancels expired orders and deletes old idempotency records.
 
 ### Project Layout
 
@@ -243,5 +243,5 @@ curl -s -X POST "http://localhost:8080/orders/$ORDER_ID/complete-picking" \
 
 - **Authentication:** Static tokens have no expiry or sign-up. A real deployment would use an authentication system that issues short-lived tokens.
 - **Abandoned picking:** If a picker stops partway, the stock stays reserved until a manager finishes the order. An inactivity alert would help.
-- **Idempotency records:** Old rows in `actions` are not deleted yet.
+- **Idempotency records:** Saved responses are deleted after 24 hours. The same key sent later is treated as a new request.
 - **Substitutions:** Customers cannot choose a replacement for a missing item.

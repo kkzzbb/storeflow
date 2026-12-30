@@ -13,9 +13,13 @@ const (
 	ExpirySweepInterval = time.Minute
 
 	expiryBatchSize = 100
+
+	// actionRetention is how long a saved response stays available for retries.
+	actionRetention = 24 * time.Hour
 )
 
-// RunExpiryWorker releases expired orders immediately and then on every interval until ctx is canceled.
+// RunExpiryWorker releases expired orders and deletes old idempotency records immediately,
+// and then on every interval until ctx is canceled.
 func (s *Service) RunExpiryWorker(ctx context.Context, interval time.Duration, logger *slog.Logger) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -29,12 +33,29 @@ func (s *Service) RunExpiryWorker(ctx context.Context, interval time.Duration, l
 			logger.Info("released expired orders", "count", released)
 		}
 
+		if err := s.DeleteOldActions(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("delete old actions", "err", err)
+		}
+
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
 	}
+}
+
+// DeleteOldActions deletes idempotency records older than actionRetention.
+// A key sent again after that is treated as a new request.
+func (s *Service) DeleteOldActions(ctx context.Context) error {
+	if _, err := s.DB.ExecContext(
+		ctx,
+		`DELETE FROM actions WHERE created_at < now() - make_interval(secs => $1)`,
+		actionRetention.Seconds(),
+	); err != nil {
+		return fmt.Errorf("delete old actions: %w", err)
+	}
+	return nil
 }
 
 // ReleaseExpiredOrders cancels every expired CREATED order and returns its reserved stock.

@@ -155,6 +155,53 @@ func TestReleaseExpiredOrdersConcurrentSweepsAcrossBatches(t *testing.T) {
 	assertStock(t, pool, "rice", 1000, 0)
 }
 
+func ageAction(t *testing.T, pool *sql.DB, actionID string, age time.Duration) {
+	t.Helper()
+	if _, err := pool.Exec(
+		`UPDATE actions SET created_at = now() - make_interval(secs => $1) WHERE id = $2`,
+		age.Seconds(), actionID,
+	); err != nil {
+		t.Fatalf("age action %s: %v", actionID, err)
+	}
+}
+
+func countActions(t *testing.T, pool *sql.DB, actionID string) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(`SELECT COUNT(*) FROM actions WHERE id = $1`, actionID).Scan(&n); err != nil {
+		t.Fatalf("count action %s: %v", actionID, err)
+	}
+	return n
+}
+
+func TestDeleteOldActionsKeepsRecentRecords(t *testing.T) {
+	svc, pool := setupTestService(t)
+	line := OrderLineInput{ProductID: "milk", Qty: 1}
+
+	oldOrder := createTestOrder(t, svc, "act-old", line)
+	recentOrder := createTestOrder(t, svc, "act-recent", line)
+	ageAction(t, pool, "act-old", actionRetention+time.Minute)
+	ageAction(t, pool, "act-recent", actionRetention-time.Minute)
+
+	if err := svc.DeleteOldActions(context.Background()); err != nil {
+		t.Fatalf("DeleteOldActions: %v", err)
+	}
+	if got := countActions(t, pool, "act-old"); got != 0 {
+		t.Fatalf("old action count = %d, want 0", got)
+	}
+
+	// Only the record is deleted, not the order it created.
+	assertOrderStatus(t, svc, oldOrder.ID, OrderCreated)
+
+	// A recent key still returns the saved order, while a deleted key creates a new one.
+	if retry := createTestOrder(t, svc, "act-recent", line); retry.ID != recentOrder.ID {
+		t.Fatalf("recent retry returned order %s, want %s", retry.ID, recentOrder.ID)
+	}
+	if again := createTestOrder(t, svc, "act-old", line); again.ID == oldOrder.ID {
+		t.Fatalf("deleted key returned old order %s, want a new order", again.ID)
+	}
+}
+
 func TestRunExpiryWorkerReleasesOnTickAndStops(t *testing.T) {
 	svc, pool := setupTestService(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -169,10 +216,11 @@ func TestRunExpiryWorkerReleasesOnTickAndStops(t *testing.T) {
 	}()
 
 	expireOrder(t, pool, order.ID)
+	ageAction(t, pool, "worker-1", actionRetention+time.Minute)
 	deadline := time.Now().Add(5 * time.Second)
-	for getReserved(t, pool, "milk") != 0 {
+	for getReserved(t, pool, "milk") != 0 || countActions(t, pool, "worker-1") != 0 {
 		if time.Now().After(deadline) {
-			t.Fatal("worker did not release expired stock")
+			t.Fatal("worker did not release expired stock and delete the old action")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

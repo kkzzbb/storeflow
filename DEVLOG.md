@@ -30,7 +30,7 @@ I kept some parts of the system deliberately simple to focus on the core invento
 
 - **Authentication:** Instead of implementing JWT or OIDC, I use static Bearer tokens, each mapped to one user ID and one of three roles: `customer`, `picker`, or `manager`.
 - **Order expiry:** `StartPicking` rejects expired orders using `expires_at > now()`. A background worker in the server process also runs every minute, cancels expired `CREATED` orders, and releases their reserved stock in the same transaction. It locks orders with `FOR UPDATE SKIP LOCKED`, so several server instances can run it safely. Stock can therefore stay reserved for up to about a minute after an order expires.
-- **Idempotency cleanup:** Idempotency records are stored in PostgreSQL, but I have not implemented a background job to remove old records yet.
+- **Idempotency cleanup:** The same worker deletes `actions` rows older than 24 hours, so the table does not grow forever. A key sent again after that is treated as a new request, so clients should finish retrying within that time. There is no index on `created_at`, so each cleanup scans the whole table. That is fine at this size, but a larger system would need an index.
 
 ### 5. Ownership and Schema Cleanup (`002_ownership_and_cleanup.sql`)
 
