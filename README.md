@@ -1,6 +1,6 @@
 # StoreFlow
 
-[![CI](https://github.com/kkzzbb/StoreFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/kkzzbb/StoreFlow/actions/workflows/ci.yml)
+[![CI](https://github.com/kkzzbb/storeflow/actions/workflows/ci.yml/badge.svg)](https://github.com/kkzzbb/storeflow/actions/workflows/ci.yml)
 
 StoreFlow is a Go and PostgreSQL backend service for dark-store grocery fulfillment, modeled on quick-commerce operations. It is built with Go's standard library (`net/http`, `database/sql`, `log/slog`) and explicit SQL via `pgx/v5/stdlib` to keep transaction boundaries, locking behavior, and HTTP error handling transparent.
 
@@ -22,13 +22,14 @@ Client (Customer / Picker / Manager)
 │  zone sorting, totals) + transactional      │
 │  services (Execute[T] idempotency, locking) │
 └──────────────────────┬──────────────────────┘
-                       ▼
+                       ▼  database/sql + pgx/v5/stdlib
 ┌─────────────────────────────────────────────┐
-│  internal/db  -->  PostgreSQL 16            │
-│  database/sql + pgx/v5/stdlib,              │
-│  SQL migrations, CHECK constraints          │
+│  PostgreSQL 16                              │
+│  Row and advisory locks, CHECK constraints  │
 └─────────────────────────────────────────────┘
 ```
+
+At startup, `cmd/server` uses `internal/db` to open the connection pool and apply migrations. It also starts the background worker that cancels expired orders.
 
 ### Project Layout
 
@@ -50,14 +51,15 @@ StoreFlow/
 
 ## Key Engineering Highlights
 
-- **Zero-Oversell & Deadlock-Free Reservations (`CreateOrder`):** Product rows are locked using `SELECT ... FOR UPDATE` in deterministic ascending `product_id` order inside a single transaction, preventing concurrent carts from overselling stock or deadlocking on opposite lock orders.
-- **Transactional Idempotency (`Execute[T]`):** Every mutating endpoint requires an `Idempotency-Key` header. Keys and SHA-256 request fingerprints are stored in the `actions` table within the same database transaction as the domain mutation. Retries return the cached result; reusing a key with a different payload returns `409 Conflict`.
+- **Safe Stock Reservations (`CreateOrder`):** Product rows are locked using `SELECT ... FOR UPDATE` in deterministic ascending `product_id` order inside a single transaction, preventing concurrent carts from overselling stock or deadlocking on opposite lock orders.
+- **Transactional Idempotency (`Execute[T]`):** Every mutating endpoint requires an `Idempotency-Key` header. Keys and SHA-256 request fingerprints are stored in the `actions` table within the same database transaction as the domain mutation. Retries return the saved result, even when they arrive while the first request is still running, because each request locks its key first. Keys are separate for each user, and reusing one with a different payload returns `409 Conflict`.
 - **Hybrid Concurrency Control in Picking:**
   - `StartPicking` uses an optimistic Compare-And-Swap update (`WHERE status = 'CREATED' AND expires_at > now()`) so concurrent pickers cannot claim the same order. The winner is saved as `picker_id`.
   - `PickItem` and `CompletePicking` use pessimistic `FOR UPDATE` row locks so an order cannot transition to `READY` while an item scan is still in progress. Picking atomically decrements both `total` and `reserved` stock.
   - `MarkItemMissing` uses optimistic item versioning (`order_items.version`), releases `reserved` stock, increments `version`, and recalculates `orders.total_cents`.
-- **Defense-in-Depth Validation:** Enforced across three layers—HTTP (`http.MaxBytesReader` 1 MiB cap, `DisallowUnknownFields`, pointer fields to distinguish omitted values from `0`), pure domain logic (`NormalizeCart`, `SortOrderItems`, `RecalculateTotal`), and PostgreSQL `CHECK` constraints (`reserved <= total`, valid statuses).
-- **Operational Readiness:** `/healthz` and `/readyz` probes, structured JSON logging (`log/slog`), explicit `http.Server` timeouts, and graceful shutdown on `SIGINT`/`SIGTERM` so in-flight transactions complete cleanly.
+- **Order Expiry (`RunExpiryWorker`):** A background worker cancels unstarted orders after 15 minutes and releases their stock in the same transaction. It runs every minute and uses `FOR UPDATE SKIP LOCKED`, so it does not block pickers or other server instances.
+- **Defense-in-Depth Validation:** Enforced across three layers—HTTP (`http.MaxBytesReader` 1 MiB cap, `DisallowUnknownFields`, pointer fields to distinguish omitted values from `0`), domain logic (`NormalizeCart` checks cart size and quantities), and PostgreSQL `CHECK` constraints (`reserved <= total`, valid statuses).
+- **Operational Readiness:** `/healthz` and `/readyz` probes, structured JSON logging (`log/slog`), explicit `http.Server` timeouts, and graceful shutdown on `SIGINT`/`SIGTERM` that gives in-flight requests up to 10 seconds to finish. Migrations take an advisory lock, so several servers can start at the same time.
 
 For detailed architectural reasoning and bugs encountered during development, see [`DEVLOG.md`](DEVLOG.md).
 
@@ -152,15 +154,27 @@ erDiagram
 | `POST /orders/{id}/items/{itemId}/missing` | `picker` (assigned), `manager` | Yes | Mark item `MISSING` (`{"version": N}`), release reservation, recalculate total |
 | `POST /orders/{id}/complete-picking` | `picker` (assigned), `manager` | Yes | Transition `PICKING` → `READY` once zero `PENDING` items remain |
 
+Errors are returned as `{"error": "..."}`:
+
+| Status | Meaning |
+| :--- | :--- |
+| `400` | Invalid JSON, cart, or version, or a missing `Idempotency-Key` |
+| `401` | Missing or invalid token |
+| `403` | Role not allowed, or the order is assigned to another picker |
+| `404` | Order, item, or product not found, or the order belongs to another customer |
+| `409` | Not enough stock, wrong order or item status, stale `version`, or a reused key with a different payload |
+| `413` | Request body larger than 1 MiB |
+
 ## Quickstart
 
 ### Prerequisites
-- Go 1.22+
-- Docker & Docker Compose
+- Go 1.25+
+- Docker with Docker Compose
+- Make
 
 ### 1. Configure Environment and Start PostgreSQL
 ```bash
-cp .env.example .env
+cp .env.example .env   # then set POSTGRES_PASSWORD in .env
 make db-up
 ```
 
@@ -168,19 +182,19 @@ make db-up
 ```bash
 make test
 ```
+> **Warning:** The integration tests delete and recreate all tables in the local `storeflow` database. Orders you created by hand will be lost.
+
 `make test` runs `go test -v -race -p 1 ./...`. Packages run sequentially (`-p 1`) so integration test suites do not reset the shared Postgres test schema simultaneously, while `-race` verifies concurrency safety inside each package.
 
 ### 3. Run the API Server
 ```bash
-set -a && . ./.env && set +a
-export DATABASE_URL="postgres://storeflow:${POSTGRES_PASSWORD}@127.0.0.1:5432/storeflow?sslmode=disable"
-cd backend && go run ./cmd/server
+make run
 ```
 On startup, the server automatically applies any new files in `backend/migrations/` and seeds five sample products (`rice`, `apple`, `milk`, `oat`, `ice`).
 
 ## End-to-End `curl` Walkthrough
 
-With the server running on `:8080` using the default development Bearer tokens (`dev-customer-token`, `dev-picker-token`, `dev-manager-token`). To try the ownership checks with a second user, set `CUSTOMER2_TOKEN` or `PICKER2_TOKEN` before starting the server.
+The server listens on `:8080` and accepts the default development Bearer tokens (`dev-customer-token`, `dev-picker-token`, `dev-manager-token`). These tokens are public, so set your own in `.env` before exposing the server. To try the ownership checks with a second user, also set `CUSTOMER2_TOKEN` or `PICKER2_TOKEN`.
 
 ```bash
 # 1. Check readiness
@@ -190,32 +204,44 @@ curl -s http://localhost:8080/readyz
 curl -s http://localhost:8080/products \
   -H "Authorization: Bearer dev-customer-token"
 
-# 3. Create an order (note the returned order id and item ids)
+# 3. Create an order
 curl -s -X POST http://localhost:8080/orders \
   -H "Authorization: Bearer dev-customer-token" \
   -H "Idempotency-Key: demo-order-1" \
   -H "Content-Type: application/json" \
   -d '{"lines":[{"product_id":"milk","qty":2},{"product_id":"apple","qty":1}]}'
 
-# 4. Start picking (replace <ORDER_ID>)
-curl -s -X POST http://localhost:8080/orders/<ORDER_ID>/start-picking \
+# Copy the order ID and item IDs from the response
+ORDER_ID=ord_...
+MILK_ITEM_ID=itm_...
+APPLE_ITEM_ID=itm_...
+
+# 4. Start picking
+curl -s -X POST "http://localhost:8080/orders/$ORDER_ID/start-picking" \
   -H "Authorization: Bearer dev-picker-token" \
   -H "Idempotency-Key: demo-start-1"
 
-# 5. Mark milk missing using version 0 (replace <ORDER_ID> and <MILK_ITEM_ID>)
-curl -s -X POST http://localhost:8080/orders/<ORDER_ID>/items/<MILK_ITEM_ID>/missing \
+# 5. Mark milk missing using version 0
+curl -s -X POST "http://localhost:8080/orders/$ORDER_ID/items/$MILK_ITEM_ID/missing" \
   -H "Authorization: Bearer dev-picker-token" \
   -H "Idempotency-Key: demo-missing-1" \
   -H "Content-Type: application/json" \
   -d '{"version":0}'
 
-# 6. Pick apple (replace <ORDER_ID> and <APPLE_ITEM_ID>)
-curl -s -X POST http://localhost:8080/orders/<ORDER_ID>/items/<APPLE_ITEM_ID>/pick \
+# 6. Pick apple
+curl -s -X POST "http://localhost:8080/orders/$ORDER_ID/items/$APPLE_ITEM_ID/pick" \
   -H "Authorization: Bearer dev-picker-token" \
   -H "Idempotency-Key: demo-pick-1"
 
 # 7. Complete picking -> READY
-curl -s -X POST http://localhost:8080/orders/<ORDER_ID>/complete-picking \
+curl -s -X POST "http://localhost:8080/orders/$ORDER_ID/complete-picking" \
   -H "Authorization: Bearer dev-picker-token" \
   -H "Idempotency-Key: demo-complete-1"
 ```
+
+## Limitations and Future Work
+
+- **Authentication:** Static tokens have no expiry or sign-up. A real deployment would use an authentication system that issues short-lived tokens.
+- **Abandoned picking:** If a picker stops partway, the stock stays reserved until a manager finishes the order. An inactivity alert would help.
+- **Idempotency records:** Old rows in `actions` are not deleted yet.
+- **Substitutions:** Customers cannot choose a replacement for a missing item.
