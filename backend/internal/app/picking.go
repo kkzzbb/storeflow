@@ -173,7 +173,7 @@ func (s *Service) PickItem(ctx context.Context, actionID string, actor Actor, or
 	)
 }
 
-// CompletePicking transitions a PICKING order to PICKED once zero items remain PENDING.
+// CompletePicking transitions a PICKING order to READY once zero items remain PENDING.
 func (s *Service) CompletePicking(ctx context.Context, actionID string, actor Actor, orderID string) (Order, error) {
 	orderID = strings.TrimSpace(orderID)
 	if orderID == "" {

@@ -20,9 +20,9 @@ I added validation at different layers so that invalid data is caught as early a
 
 Handling concurrent requests safely was one of the main design considerations, particularly for inventory updates and the picking workflow.
 
-- **Order creation (`CreateOrder`):** Before reserving stock, the application locks the requested product rows using `SELECT ... FOR UPDATE`. Products are always locked in ascending `product_id` order. This prevents two requests from reserving the same stock at the same time and reduces the risk of deadlocks.
+- **Order creation (`CreateOrder`):** Before reserving stock, the application locks the requested product rows using `SELECT ... FOR UPDATE`. Products are always locked in ascending `product_id` order. This prevents two requests from reserving the same stock at the same time, and overlapping carts cannot deadlock by locking products in opposite orders.
 - **Idempotency (`Execute[T]`):** The application stores each `Idempotency-Key` together with a SHA-256 fingerprint of the request, in the same database transaction as the actual operation. When a client retries a request, the application can return the previously stored result instead of performing the operation again. However, if the same key is reused with a different request payload, the API returns `409 Conflict`. Each request takes a transaction-level advisory lock on its key before checking it, so a retry that arrives while the first request is still running waits for the saved result instead of failing with a false stock conflict.
-- **Picking workflow:** `StartPicking` uses a conditional `UPDATE` statement as a Compare-And-Swap operation. The order can only be claimed if its status is still `CREATED` and it has not expired (`expires_at > now()`). For `PickItem` and `CompletePicking`, I use `SELECT ... FOR UPDATE` to lock the order while processing an item scan or completing the order. This prevents the order from being marked as `READY` while another item update is still in progress.
+- **Picking workflow:** `StartPicking` uses a conditional `UPDATE` statement as a Compare-And-Swap operation. The order can only be claimed if its status is still `CREATED` and it has not expired (`expires_at > now()`). For `PickItem`, `MarkItemMissing`, and `CompletePicking`, I use `SELECT ... FOR UPDATE` to lock the order while updating an item or completing the order. This prevents the order from being marked as `READY` while another item update is still in progress.
 
 ### 4. Simplifications for the MVP
 
@@ -42,12 +42,12 @@ I kept some parts of the system deliberately simple to focus on the core invento
 
 ### 6. Out-of-Stock Handling and Scope Control
 
-- **Optimistic item versioning (`order_items.version`):** When marking an item as `MISSING`, `MarkItemMissing` verifies the caller's expected `version` before updating. I used a pointer (`*int`) in the request struct so the API can distinguish a missing JSON field (`400 Bad Request`) from an explicit `0`. Once validated, the transaction releases the item's `reserved` stock, increments `version`, and recalculates `orders.total_cents`.
-- **Deliberate scope decision:** I initially planned a full multi-step product substitution workflow (`substitute_pairs`, `AWAITING_SUBSTITUTION`, `PROPOSED`), but removed the unused tables and statuses to keep the MVP schema and state machine cohesive with zero dead code. Full substitutions are tracked under Future Work in `README.md`.
+- **Optimistic item versioning (`order_items.version`):** When marking an item as `MISSING`, `MarkItemMissing` locks the order and item rows, then compares the caller's expected `version` with the current one. The locks prevent simultaneous updates, while the version rejects a request based on outdated item data. I used a pointer (`*int`) in the request struct so the API can distinguish a missing JSON field (`400 Bad Request`) from an explicit `0`. Once validated, the transaction releases the item's `reserved` stock, increments `version`, and recalculates `orders.total_cents`.
+- **Deliberate scope decision:** I initially planned a full multi-step product substitution workflow (`substitute_pairs`, `AWAITING_SUBSTITUTION`, `PROPOSED`), but removed its unused tables and statuses to keep the MVP schema and state machine small. Substitutions are listed under Limitations and Future Work in `README.md`.
 
 ### 7. Operational Readiness (Graceful Shutdown and Structured Logging)
 
-- **Graceful shutdown:** `cmd/server/main.go` listens for `SIGINT` and `SIGTERM` using `signal.NotifyContext` and runs `http.Server.Shutdown` with a 10-second timeout so in-flight database transactions can complete before the connection pool closes.
+- **Graceful shutdown:** `cmd/server/main.go` listens for `SIGINT` and `SIGTERM` using `signal.NotifyContext` and runs `http.Server.Shutdown` with a 10-second timeout so in-flight database transactions can complete before the connection pool closes. The expiry worker is also stopped before the pool closes.
 - **Safe concurrent startup:** Migrations run in one transaction that first takes a PostgreSQL advisory lock. If several servers start together, one applies the migrations while the others wait and then find nothing left to do. Without the lock, two servers starting on an empty database tried to create the same tables and one of them failed.
 - **Explicit server timeouts:** Configured `ReadHeaderTimeout`, `ReadTimeout`, `WriteTimeout`, and `IdleTimeout` on `http.Server` to guard against slow-client resource exhaustion.
 - **Structured logging:** Switched from standard `log.Printf` to `log/slog` JSON output so startup, shutdown, and internal server errors are machine-parseable.
@@ -76,3 +76,11 @@ I ran into two small but important issues while implementing the HTTP API:
 - **Bearer token parsing:** I also had an issue with removing the `"Bearer "` prefix because the expected whitespace was missing. As a result, valid authentication tokens were not being recognised, leading to `401` responses.
 
 Both problems were caught by end-to-end tests using `httptest`, which helped me verify the complete request flow rather than testing individual functions in isolation.
+
+### 4. Expired Orders Never Released Their Stock
+
+`StartPicking` correctly rejected an order after its 15-minute window, but nothing returned the stock that order had reserved. The order stayed in `CREATED` and its units stayed in `reserved`, so abandoned orders slowly reduced the available stock. Eventually, a product could appear sold out while its units were still on the shelf.
+
+I fixed this with a background worker that runs every minute. In one transaction, it locks expired `CREATED` orders, releases their reserved stock, and changes their status to `CANCELLED`. Because both changes commit together, the same stock cannot be released twice.
+
+Integration tests check that only expired `CREATED` orders are affected, that orders locked by another transaction are skipped, and that concurrent workers release each reservation only once.

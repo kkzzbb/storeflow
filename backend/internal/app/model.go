@@ -50,7 +50,7 @@ const (
 	MaxUnitPriceCents = 1_000_000 // € 10,000.00 EUR
 )
 
-// Business errors that are converted to HTTP status codes in http.go.
+// Business errors that are converted to HTTP status codes in httpapi/server.go.
 var (
 	ErrBadRequest = errors.New("invalid request")
 	ErrForbidden  = errors.New("forbidden for role or current state")

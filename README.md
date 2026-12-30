@@ -51,17 +51,14 @@ StoreFlow/
 
 ## Key Engineering Highlights
 
-- **Safe Stock Reservations (`CreateOrder`):** Product rows are locked using `SELECT ... FOR UPDATE` in deterministic ascending `product_id` order inside a single transaction, preventing concurrent carts from overselling stock or deadlocking on opposite lock orders.
-- **Transactional Idempotency (`Execute[T]`):** Every mutating endpoint requires an `Idempotency-Key` header. Keys and SHA-256 request fingerprints are stored in the `actions` table within the same database transaction as the domain mutation. Retries return the saved result, even when they arrive while the first request is still running, because each request locks its key first. Keys are separate for each user, and reusing one with a different payload returns `409 Conflict`.
-- **Hybrid Concurrency Control in Picking:**
-  - `StartPicking` uses an optimistic Compare-And-Swap update (`WHERE status = 'CREATED' AND expires_at > now()`) so concurrent pickers cannot claim the same order. The winner is saved as `picker_id`.
-  - `PickItem` and `CompletePicking` use pessimistic `FOR UPDATE` row locks so an order cannot transition to `READY` while an item scan is still in progress. Picking atomically decrements both `total` and `reserved` stock.
-  - `MarkItemMissing` uses optimistic item versioning (`order_items.version`), releases `reserved` stock, increments `version`, and recalculates `orders.total_cents`.
-- **Order Expiry (`RunExpiryWorker`):** A background worker cancels unstarted orders after 15 minutes and releases their stock in the same transaction. It runs every minute and uses `FOR UPDATE SKIP LOCKED`, so it does not block pickers or other server instances.
-- **Defense-in-Depth Validation:** Enforced across three layers—HTTP (`http.MaxBytesReader` 1 MiB cap, `DisallowUnknownFields`, pointer fields to distinguish omitted values from `0`), domain logic (`NormalizeCart` checks cart size and quantities), and PostgreSQL `CHECK` constraints (`reserved <= total`, valid statuses).
-- **Operational Readiness:** `/healthz` and `/readyz` probes, structured JSON logging (`log/slog`), explicit `http.Server` timeouts, and graceful shutdown on `SIGINT`/`SIGTERM` that gives in-flight requests up to 10 seconds to finish. Migrations take an advisory lock, so several servers can start at the same time.
+- **No overselling:** Product rows are locked in a fixed order before stock is reserved, so overlapping carts cannot oversell or deadlock.
+- **Safe retries:** Every write needs an `Idempotency-Key`. The saved result commits with the change itself, so a retry within 24 hours never repeats the work.
+- **Concurrent picking:** Only one picker can claim an order. Row locks and item versions prevent conflicting updates.
+- **Automatic expiry:** A background worker cancels orders not started within 15 minutes and releases their stock.
+- **Layered validation:** HTTP, domain, and database checks each reject invalid data.
+- **Production basics:** Health probes, JSON logs, server timeouts, graceful shutdown, and migrations that are safe when several servers start together.
 
-For detailed architectural reasoning and bugs encountered during development, see [`DEVLOG.md`](DEVLOG.md).
+See [`DEVLOG.md`](DEVLOG.md) for how each part works, the trade-offs, and bugs found along the way.
 
 ## Order & Picking Lifecycle
 
@@ -145,7 +142,7 @@ erDiagram
 | Method & Path | Allowed Roles | `Idempotency-Key` | Description |
 | :--- | :--- | :---: | :--- |
 | `GET /healthz` | Public | No | Liveness probe (`200 OK`) |
-| `GET /readyz` | Public | No | Readiness probe verifying PostgreSQL connectivity |
+| `GET /readyz` | Public | No | Readiness probe verifying PostgreSQL connectivity (`503` if unreachable) |
 | `GET /products` | `customer`, `picker`, `manager` | No | List catalog with `total`, `reserved`, and `available` stock |
 | `POST /orders` | `customer` | Yes | Normalize cart, reserve stock, create `CREATED` order (`201 Created`) |
 | `GET /orders/{id}` | `customer` (own orders), `picker`, `manager` | No | Fetch order with items sorted by picking zone and aisle |
@@ -154,7 +151,7 @@ erDiagram
 | `POST /orders/{id}/items/{itemId}/missing` | `picker` (assigned), `manager` | Yes | Mark item `MISSING` (`{"version": N}`), release reservation, recalculate total |
 | `POST /orders/{id}/complete-picking` | `picker` (assigned), `manager` | Yes | Transition `PICKING` → `READY` once zero `PENDING` items remain |
 
-Errors are returned as `{"error": "..."}`:
+API errors are returned as `{"error": "..."}`:
 
 | Status | Meaning |
 | :--- | :--- |
@@ -162,8 +159,9 @@ Errors are returned as `{"error": "..."}`:
 | `401` | Missing or invalid token |
 | `403` | Role not allowed, or the order is assigned to another picker |
 | `404` | Order, item, or product not found, or the order belongs to another customer |
-| `409` | Not enough stock, wrong order or item status, stale `version`, or a reused key with a different payload |
+| `409` | Not enough stock, blocked product, expired order, wrong order or item status, stale `version`, or a reused key with a different payload |
 | `413` | Request body larger than 1 MiB |
+| `500` | Unexpected server error (details are only logged) |
 
 ## Quickstart
 
